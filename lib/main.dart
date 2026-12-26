@@ -1353,11 +1353,11 @@ class GeminiAssistantService {
       genre = 'Mystery';
     }
 
-    final result = await AniListService.fetchCatalog(
+    final result = await AniListService.fetchAnime(
       page: 1,
       perPage: 5,
       genre: genre,
-      sort: 'SCORE_DESC',
+      sort: const ['SCORE_DESC'],
     );
     if (result.items.isEmpty) {
       return 'No pude encontrar recomendaciones ahora mismo. Intenta en unos segundos.';
