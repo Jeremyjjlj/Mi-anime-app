@@ -624,4 +624,176 @@ class _AnimeCard extends StatelessWidget {
                     child: Icon(Icons.bookmark, size: 15, color: Colors.white),
                   ),
                 ),
-              Positio
+                            Positioned(
+                left: 10,
+                right: 10,
+                bottom: 10,
+                child: Text(
+                  item.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                    height: 1.2,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class AnimeDetailPage extends StatefulWidget {
+  final AnimeItem item;
+  final bool Function(int malId) isFavorite;
+  final Future<void> Function(AnimeItem item) onToggleFavorite;
+
+  const AnimeDetailPage({
+    super.key,
+    required this.item,
+    required this.isFavorite,
+    required this.onToggleFavorite,
+  });
+
+  @override
+  State<AnimeDetailPage> createState() => _AnimeDetailPageState();
+}
+
+class _AnimeDetailPageState extends State<AnimeDetailPage> {
+  Future<void> _openTrailer() async {
+    final rawUrl = widget.item.trailerUrl;
+    if (rawUrl == null || rawUrl.isEmpty) return;
+    final uri = Uri.tryParse(rawUrl);
+    if (uri != null) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final item = widget.item;
+    final saved = widget.isFavorite(item.malId);
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          item.title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: SizedBox(
+                    width: 135,
+                    height: 195,
+                    child: item.imageUrl.isNotEmpty
+                        ? Image.network(item.imageUrl, fit: BoxFit.cover)
+                        : Container(
+                            color: const Color(0xFF1A1D2B),
+                            child: const Icon(Icons.movie_outlined, size: 42),
+                          ),
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item.title,
+                        style: const TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        'Puntuación: ${item.score > 0 ? item.score.toStringAsFixed(1) : 'N/A'} ⭐',
+                        style: const TextStyle(color: Colors.white70),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Estado: ${item.status}',
+                        style: const TextStyle(color: Colors.white70),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Episodios: ${item.episodes ?? 'En curso / N/A'}',
+                        style: const TextStyle(color: Colors.white70),
+                      ),
+                      const SizedBox(height: 14),
+                      FilledButton.icon(
+                        onPressed: () async {
+                          await widget.onToggleFavorite(item);
+                          if (mounted) setState(() {});
+                        },
+                        icon: Icon(
+                          saved ? Icons.bookmark : Icons.bookmark_border,
+                        ),
+                        label: Text(saved ? 'En Mi Lista' : 'Guardar'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            if (item.genres.isNotEmpty) ...[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: item.genres
+                    .map(
+                      (g) => Chip(
+                        label: Text(g),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    )
+                    .toList(),
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (item.trailerUrl != null && item.trailerUrl!.isNotEmpty) ...[
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: _openTrailer,
+                  icon: const Icon(Icons.play_circle_outline),
+                  label: const Text('Ver tráiler oficial'),
+                ),
+              ),
+              const SizedBox(height: 18),
+            ],
+            const Text(
+              'Sinopsis',
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              item.synopsis,
+              style: const TextStyle(
+                fontSize: 14,
+                height: 1.5,
+                color: Colors.white70,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
