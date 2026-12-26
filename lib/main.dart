@@ -37,7 +37,7 @@ class MiAnimeApp extends StatelessWidget {
 }
 
 class AnimeItem {
-  final int malId;
+  final int id;
   final String title;
   final String imageUrl;
   final double score;
@@ -48,7 +48,7 @@ class AnimeItem {
   final String? trailerUrl;
 
   AnimeItem({
-    required this.malId,
+    required this.id,
     required this.title,
     required this.imageUrl,
     required this.score,
@@ -59,34 +59,69 @@ class AnimeItem {
     required this.trailerUrl,
   });
 
-  factory AnimeItem.fromJikanJson(Map<String, dynamic> json) {
-    final images = json['images'] as Map<String, dynamic>?;
-    final jpg = images?['jpg'] as Map<String, dynamic>?;
-    final largeImg = jpg?['large_image_url'] as String?;
-    final normalImg = jpg?['image_url'] as String?;
+  static String _translateStatus(String? raw) {
+    switch (raw) {
+      case 'RELEASING':
+        return 'En emisión';
+      case 'FINISHED':
+        return 'Finalizado';
+      case 'NOT_YET_RELEASED':
+        return 'Próximamente';
+      case 'CANCELLED':
+        return 'Cancelado';
+      case 'HIATUS':
+        return 'En pausa';
+      default:
+        return 'Desconocido';
+    }
+  }
+
+  static String _cleanHtml(String? text) {
+    if (text == null || text.trim().isEmpty) {
+      return 'Sin sinopsis disponible.';
+    }
+    return text
+        .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+        .replaceAll(RegExp(r'<[^>]*>'), '')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&amp;', '&')
+        .replaceAll('&#039;', "'")
+        .trim();
+  }
+
+  factory AnimeItem.fromAniList(Map<String, dynamic> json) {
+    final titleMap = json['title'] as Map<String, dynamic>?;
+    final english = titleMap?['english'] as String?;
+    final romaji = titleMap?['romaji'] as String?;
+    final title = (english != null && english.trim().isNotEmpty)
+        ? english
+        : (romaji ?? 'Sin título');
+
+    final cover = json['coverImage'] as Map<String, dynamic>?;
+    final img = (cover?['extraLarge'] as String?) ??
+        (cover?['large'] as String?) ??
+        '';
+
+    final avgScore = (json['averageScore'] as num?)?.toDouble() ?? 0.0;
 
     final rawGenres = (json['genres'] as List<dynamic>?) ?? [];
-    final genreNames = rawGenres
-        .map((g) => (g as Map<String, dynamic>)['name']?.toString() ?? '')
-        .where((name) => name.isNotEmpty)
-        .toList();
+    final genreNames = rawGenres.map((g) => g.toString()).toList();
 
     final trailer = json['trailer'] as Map<String, dynamic>?;
-    String? trailerUrl = trailer?['url'] as String?;
-    final youtubeId = trailer?['youtube_id'] as String?;
-    if ((trailerUrl == null || trailerUrl.isEmpty) &&
-        youtubeId != null &&
-        youtubeId.isNotEmpty) {
-      trailerUrl = 'https://www.youtube.com/watch?v=$youtubeId';
+    String? trailerUrl;
+    if (trailer != null &&
+        trailer['site'] == 'youtube' &&
+        trailer['id'] != null) {
+      trailerUrl = 'https://www.youtube.com/watch?v=${trailer['id']}';
     }
 
     return AnimeItem(
-      malId: (json['mal_id'] as num?)?.toInt() ?? 0,
-      title: (json['title'] as String?) ?? 'Sin título',
-      imageUrl: largeImg ?? normalImg ?? '',
-      score: (json['score'] as num?)?.toDouble() ?? 0.0,
-      synopsis: (json['synopsis'] as String?) ?? 'Sin sinopsis disponible.',
-      status: (json['status'] as String?) ?? 'Desconocido',
+      id: (json['id'] as num?)?.toInt() ?? 0,
+      title: title,
+      imageUrl: img,
+      score: avgScore / 10.0,
+      synopsis: _cleanHtml(json['description'] as String?),
+      status: _translateStatus(json['status'] as String?),
       episodes: (json['episodes'] as num?)?.toInt(),
       genres: genreNames,
       trailerUrl: trailerUrl,
@@ -94,7 +129,7 @@ class AnimeItem {
   }
 
   Map<String, dynamic> toMap() => {
-        'mal_id': malId,
+        'id': id,
         'title': title,
         'image_url': imageUrl,
         'score': score,
@@ -105,21 +140,19 @@ class AnimeItem {
         'trailer_url': trailerUrl,
       };
 
-  factory AnimeItem.fromMap(Map<String, dynamic> map) {
-    return AnimeItem(
-      malId: (map['mal_id'] as num?)?.toInt() ?? 0,
-      title: (map['title'] as String?) ?? 'Sin título',
-      imageUrl: (map['image_url'] as String?) ?? '',
-      score: (map['score'] as num?)?.toDouble() ?? 0.0,
-      synopsis: (map['synopsis'] as String?) ?? 'Sin sinopsis disponible.',
-      status: (map['status'] as String?) ?? 'Desconocido',
-      episodes: (map['episodes'] as num?)?.toInt(),
-      genres: ((map['genres'] as List<dynamic>?) ?? [])
-          .map((e) => e.toString())
-          .toList(),
-      trailerUrl: map['trailer_url'] as String?,
-    );
-  }
+  factory AnimeItem.fromMap(Map<String, dynamic> map) => AnimeItem(
+        id: (map['id'] as num?)?.toInt() ?? 0,
+        title: (map['title'] as String?) ?? 'Sin título',
+        imageUrl: (map['image_url'] as String?) ?? '',
+        score: (map['score'] as num?)?.toDouble() ?? 0.0,
+        synopsis: (map['synopsis'] as String?) ?? 'Sin sinopsis disponible.',
+        status: (map['status'] as String?) ?? 'Desconocido',
+        episodes: (map['episodes'] as num?)?.toInt(),
+        genres: ((map['genres'] as List<dynamic>?) ?? [])
+            .map((e) => e.toString())
+            .toList(),
+        trailerUrl: map['trailer_url'] as String?,
+      );
 }
 
 class MainShell extends StatefulWidget {
@@ -130,7 +163,7 @@ class MainShell extends StatefulWidget {
 }
 
 class _MainShellState extends State<MainShell> {
-  static const _favStorageKey = 'favorites_v1';
+  static const _favStorageKey = 'favorites_v2';
   int _selectedIndex = 0;
   List<AnimeItem> _favorites = [];
 
@@ -149,26 +182,24 @@ class _MainShellState extends State<MainShell> {
       final items = decoded
           .map((e) => AnimeItem.fromMap(e as Map<String, dynamic>))
           .toList();
-      if (mounted) {
-        setState(() => _favorites = items);
-      }
-    } catch (_) {
-      // Si el almacenamiento local está dañado, lo ignoramos.
-    }
+      if (mounted) setState(() => _favorites = items);
+    } catch (_) {}
   }
 
   Future<void> _saveFavorites() async {
     final prefs = await SharedPreferences.getInstance();
-    final encoded = jsonEncode(_favorites.map((e) => e.toMap()).toList());
-    await prefs.setString(_favStorageKey, encoded);
+    await prefs.setString(
+      _favStorageKey,
+      jsonEncode(_favorites.map((e) => e.toMap()).toList()),
+    );
   }
 
-  bool _isFavorite(int malId) => _favorites.any((a) => a.malId == malId);
+  bool _isFavorite(int id) => _favorites.any((a) => a.id == id);
 
   Future<void> _toggleFavorite(AnimeItem item) async {
     setState(() {
-      if (_isFavorite(item.malId)) {
-        _favorites.removeWhere((a) => a.malId == item.malId);
+      if (_isFavorite(item.id)) {
+        _favorites.removeWhere((a) => a.id == item.id);
       } else {
         _favorites.insert(0, item);
       }
@@ -178,29 +209,25 @@ class _MainShellState extends State<MainShell> {
 
   @override
   Widget build(BuildContext context) {
-    final pages = [
-      ExplorePage(
-        isFavorite: _isFavorite,
-        onToggleFavorite: _toggleFavorite,
-      ),
-      FavoritesPage(
-        favorites: _favorites,
-        isFavorite: _isFavorite,
-        onToggleFavorite: _toggleFavorite,
-      ),
-    ];
-
     return Scaffold(
       body: IndexedStack(
         index: _selectedIndex,
-        children: pages,
+        children: [
+          ExplorePage(
+            isFavorite: _isFavorite,
+            onToggleFavorite: _toggleFavorite,
+          ),
+          FavoritesPage(
+            favorites: _favorites,
+            isFavorite: _isFavorite,
+            onToggleFavorite: _toggleFavorite,
+          ),
+        ],
       ),
       bottomNavigationBar: NavigationBar(
         backgroundColor: const Color(0xFF151824),
         selectedIndex: _selectedIndex,
-        onDestinationSelected: (index) {
-          setState(() => _selectedIndex = index);
-        },
+        onDestinationSelected: (i) => setState(() => _selectedIndex = i),
         destinations: [
           const NavigationDestination(
             icon: Icon(Icons.explore_outlined),
@@ -220,12 +247,12 @@ class _MainShellState extends State<MainShell> {
 
 class GenreFilter {
   final String label;
-  final int? genreId;
-  const GenreFilter(this.label, this.genreId);
+  final String? aniListGenre;
+  const GenreFilter(this.label, this.aniListGenre);
 }
 
 class ExplorePage extends StatefulWidget {
-  final bool Function(int malId) isFavorite;
+  final bool Function(int id) isFavorite;
   final Future<void> Function(AnimeItem item) onToggleFavorite;
 
   const ExplorePage({
@@ -241,14 +268,32 @@ class ExplorePage extends StatefulWidget {
 class _ExplorePageState extends State<ExplorePage> {
   static const List<GenreFilter> _genres = [
     GenreFilter('En emisión', null),
-    GenreFilter('Acción', 1),
-    GenreFilter('Aventura', 2),
-    GenreFilter('Fantasía', 10),
-    GenreFilter('Comedia', 4),
-    GenreFilter('Romance', 22),
-    GenreFilter('Misterio', 7),
-    GenreFilter('Sci-Fi', 24),
+    GenreFilter('Acción', 'Action'),
+    GenreFilter('Aventura', 'Adventure'),
+    GenreFilter('Fantasía', 'Fantasy'),
+    GenreFilter('Comedia', 'Comedy'),
+    GenreFilter('Romance', 'Romance'),
+    GenreFilter('Misterio', 'Mystery'),
+    GenreFilter('Sci-Fi', 'Sci-Fi'),
   ];
+
+  static const String _graphQlQuery = '''
+    query (\$page: Int, \$perPage: Int, \$search: String, \$genre: String, \$status: MediaStatus, \$sort: [MediaSort]) {
+      Page(page: \$page, perPage: \$perPage) {
+        media(type: ANIME, isAdult: false, search: \$search, genre: \$genre, status: \$status, sort: \$sort) {
+          id
+          title { romaji english }
+          coverImage { large extraLarge }
+          averageScore
+          description(asHtml: false)
+          status
+          episodes
+          genres
+          trailer { id site }
+        }
+      }
+    }
+  ''';
 
   final TextEditingController _searchController = TextEditingController();
   List<AnimeItem> _animes = [];
@@ -275,41 +320,47 @@ class _ExplorePageState extends State<ExplorePage> {
     });
 
     final trimmed = (query ?? '').trim();
-    late final Uri uri;
+    final variables = <String, dynamic>{
+      'page': 1,
+      'perPage': 24,
+    };
 
     if (trimmed.isNotEmpty) {
-      uri = Uri.https('api.jikan.moe', '/v4/anime', {
-        'q': trimmed,
-        'limit': '24',
-        'sfw': 'true',
-      });
+      variables['search'] = trimmed;
+      variables['sort'] = ['POPULARITY_DESC'];
     } else {
       final selectedGenre = _genres[_activeGenreIndex];
-      if (selectedGenre.genreId == null) {
-        uri = Uri.https('api.jikan.moe', '/v4/top/anime', {
-          'filter': 'airing',
-          'limit': '24',
-          'sfw': 'true',
-        });
+      if (selectedGenre.aniListGenre == null) {
+        variables['status'] = 'RELEASING';
+        variables['sort'] = ['TRENDING_DESC'];
       } else {
-        uri = Uri.https('api.jikan.moe', '/v4/anime', {
-          'genres': selectedGenre.genreId.toString(),
-          'order_by': 'score',
-          'sort': 'desc',
-          'limit': '24',
-          'sfw': 'true',
-        });
+        variables['genre'] = selectedGenre.aniListGenre;
+        variables['sort'] = ['SCORE_DESC'];
       }
     }
 
     try {
-      final response = await http.get(uri).timeout(const Duration(seconds: 15));
+      final response = await http
+          .post(
+            Uri.parse('https://graphql.anilist.co'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+            },
+            body: jsonEncode({
+              'query': _graphQlQuery,
+              'variables': variables,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+
       if (response.statusCode == 200) {
         final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-        final dataList = (decoded['data'] as List<dynamic>?) ?? [];
-        final parsed = dataList
-            .map((e) => AnimeItem.fromJikanJson(e as Map<String, dynamic>))
-            .where((a) => a.malId != 0)
+        final page = decoded['data']?['Page'] as Map<String, dynamic>?;
+        final media = (page?['media'] as List<dynamic>?) ?? [];
+        final parsed = media
+            .map((e) => AnimeItem.fromAniList(e as Map<String, dynamic>))
+            .where((a) => a.id != 0)
             .toList();
 
         if (mounted) {
@@ -319,14 +370,13 @@ class _ExplorePageState extends State<ExplorePage> {
           });
         }
       } else {
-        throw Exception('Error del servidor (${response.statusCode})');
+        throw Exception('HTTP ${response.statusCode}');
       }
-    } catch (_) {
+    } catch (e) {
       if (mounted) {
         setState(() {
           _isLoading = false;
-          _errorMessage =
-              'No se pudo cargar el catálogo. Revisa tu conexión e inténtalo de nuevo.';
+          _errorMessage = 'No se pudo cargar el catálogo.\nDetalle: $e';
         });
       }
     }
@@ -360,7 +410,8 @@ class _ExplorePageState extends State<ExplorePage> {
             child: TextField(
               controller: _searchController,
               textInputAction: TextInputAction.search,
-              onSubmitted: (value) => _fetchAnimes(query: value),
+              onSubmitted: (v) => _fetchAnimes(query: v),
+              onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
                 hintText: 'Buscar anime...',
                 prefixIcon: const Icon(Icons.search),
@@ -382,7 +433,6 @@ class _ExplorePageState extends State<ExplorePage> {
                   borderSide: BorderSide.none,
                 ),
               ),
-              onChanged: (_) => setState(() {}),
             ),
           ),
           SizedBox(
@@ -393,12 +443,12 @@ class _ExplorePageState extends State<ExplorePage> {
               itemCount: _genres.length,
               separatorBuilder: (_, __) => const SizedBox(width: 8),
               itemBuilder: (context, index) {
-                final genre = _genres[index];
-                final isSelected = index == _activeGenreIndex &&
+                final g = _genres[index];
+                final selected = index == _activeGenreIndex &&
                     _searchController.text.trim().isEmpty;
                 return ChoiceChip(
-                  label: Text(genre.label),
-                  selected: isSelected,
+                  label: Text(g.label),
+                  selected: selected,
                   onSelected: (_) {
                     _searchController.clear();
                     setState(() => _activeGenreIndex = index);
@@ -419,14 +469,11 @@ class _ExplorePageState extends State<ExplorePage> {
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text(
-                                _errorMessage!,
-                                textAlign: TextAlign.center,
-                              ),
+                              Text(_errorMessage!, textAlign: TextAlign.center),
                               const SizedBox(height: 12),
                               FilledButton.icon(
-                                onPressed: () => _fetchAnimes(
-                                    query: _searchController.text),
+                                onPressed: () =>
+                                    _fetchAnimes(query: _searchController.text),
                                 icon: const Icon(Icons.refresh),
                                 label: const Text('Reintentar'),
                               ),
@@ -455,7 +502,7 @@ class _ExplorePageState extends State<ExplorePage> {
                                 final item = _animes[index];
                                 return _AnimeCard(
                                   item: item,
-                                  isSaved: widget.isFavorite(item.malId),
+                                  isSaved: widget.isFavorite(item.id),
                                   onTap: () => _openDetail(item),
                                 );
                               },
@@ -470,7 +517,7 @@ class _ExplorePageState extends State<ExplorePage> {
 
 class FavoritesPage extends StatelessWidget {
   final List<AnimeItem> favorites;
-  final bool Function(int malId) isFavorite;
+  final bool Function(int id) isFavorite;
   final Future<void> Function(AnimeItem item) onToggleFavorite;
 
   const FavoritesPage({
@@ -624,7 +671,7 @@ class _AnimeCard extends StatelessWidget {
                     child: Icon(Icons.bookmark, size: 15, color: Colors.white),
                   ),
                 ),
-                            Positioned(
+              Positioned(
                 left: 10,
                 right: 10,
                 bottom: 10,
@@ -649,7 +696,7 @@ class _AnimeCard extends StatelessWidget {
 
 class AnimeDetailPage extends StatefulWidget {
   final AnimeItem item;
-  final bool Function(int malId) isFavorite;
+  final bool Function(int id) isFavorite;
   final Future<void> Function(AnimeItem item) onToggleFavorite;
 
   const AnimeDetailPage({
@@ -676,15 +723,11 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
-    final saved = widget.isFavorite(item.malId);
+    final saved = widget.isFavorite(item.id);
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(
-          item.title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
+        title: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
@@ -756,12 +799,10 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                 spacing: 8,
                 runSpacing: 8,
                 children: item.genres
-                    .map(
-                      (g) => Chip(
-                        label: Text(g),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    )
+                    .map((g) => Chip(
+                          label: Text(g),
+                          visualDensity: VisualDensity.compact,
+                        ))
                     .toList(),
               ),
               const SizedBox(height: 16),
@@ -796,4 +837,4 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
     );
   }
 }
-
+// FIN DE ARCHIVO
