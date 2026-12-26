@@ -1,4 +1,4 @@
-name: Build Mi Anime APK
+name: Build Grizzly APK
 
 on:
   push:
@@ -35,6 +35,7 @@ jobs:
           mkdir -p /tmp/backup
           cp pubspec.yaml /tmp/backup/
           cp -r lib /tmp/backup/
+          if [ -f icon.png ]; then cp icon.png /tmp/backup/; fi
 
       - name: Generar estructura Android
         run: |
@@ -42,13 +43,18 @@ jobs:
           cp /tmp/backup/pubspec.yaml .
           rm -rf lib
           cp -r /tmp/backup/lib .
+          if [ -f /tmp/backup/icon.png ]; then cp /tmp/backup/icon.png .; fi
 
-      - name: Configurar permisos en AndroidManifest.xml
+      - name: Configurar nombre Grizzly y permisos en AndroidManifest.xml
         run: |
           python3 - << 'EOF'
+          import re
           path = "android/app/src/main/AndroidManifest.xml"
           with open(path, "r", encoding="utf-8") as f:
               txt = f.read()
+
+          # Cambiar nombre debajo del ícono a Grizzly
+          txt = re.sub(r'android:label="[^"]*"', 'android:label="Grizzly"', txt, count=1)
 
           perms = [
               '<uses-permission android:name="android.permission.INTERNET"/>',
@@ -56,7 +62,6 @@ jobs:
           ]
           for p in perms:
               if p not in txt:
-                  txt = txt.replace("<manifest ", "<manifest\n    ", 1) if "<manifest\n" not in txt else txt
                   txt = txt.replace("<application", f"    {p}\n    <application", 1)
 
           queries = """    <queries>
@@ -70,7 +75,7 @@ jobs:
 
           with open(path, "w", encoding="utf-8") as f:
               f.write(txt)
-          print("AndroidManifest.xml actualizado.")
+          print("AndroidManifest.xml actualizado con nombre Grizzly y permisos.")
           EOF
 
       - name: Configurar firma fija (Keystore desde GitHub Secrets)
@@ -81,7 +86,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "::warning::Secrets de keystore no configurados todavía. Se compilará con firma temporal (debug)."
+            echo "::warning::Secrets de keystore no configurados. Se compilará con firma temporal (debug)."
             exit 0
           fi
 
@@ -160,9 +165,14 @@ jobs:
               print("Firma fija aplicada en build.gradle")
           EOF
 
-      - name: Instalar dependencias y compilar APK
+      - name: Instalar dependencias, generar ícono Grizzly y compilar APK
         run: |
           flutter pub get
+          if [ -f icon.png ]; then
+            dart run flutter_launcher_icons || echo "::warning::No se pudo generar el ícono personalizado."
+          else
+            echo "::warning::icon.png no encontrado; se mantiene el ícono por defecto."
+          fi
           flutter build apk --release
 
       - name: Leer versión de pubspec.yaml y preparar APK
@@ -172,24 +182,24 @@ jobs:
           TAG_NAME="v${APP_VER}"
           echo "app_ver=${APP_VER}" >> $GITHUB_OUTPUT
           echo "tag_name=${TAG_NAME}" >> $GITHUB_OUTPUT
-          cp build/app/outputs/flutter-apk/app-release.apk "Mi-Anime-${TAG_NAME}.apk"
-          echo "Preparado Mi-Anime-${TAG_NAME}.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "Grizzly-${TAG_NAME}.apk"
+          echo "Preparado Grizzly-${TAG_NAME}.apk"
 
       - name: Subir artefacto APK
         uses: actions/upload-artifact@v4
         with:
-          name: mi-anime-v${{ steps.version.outputs.app_ver }}-apk
-          path: Mi-Anime-${{ steps.version.outputs.tag_name }}.apk
+          name: grizzly-v${{ steps.version.outputs.app_ver }}-apk
+          path: Grizzly-${{ steps.version.outputs.tag_name }}.apk
 
       - name: Publicar Release automático en GitHub
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag_name }}
-          name: Mi Anime ${{ steps.version.outputs.tag_name }}
+          name: Grizzly ${{ steps.version.outputs.tag_name }}
           body: |
-            Actualización automática de Mi Anime ${{ steps.version.outputs.tag_name }}.
+            Actualización automática de Grizzly Anime ${{ steps.version.outputs.tag_name }}.
             Descarga e instala el APK directamente desde la app o desde este Release.
-          files: Mi-Anime-${{ steps.version.outputs.tag_name }}.apk
+          files: Grizzly-${{ steps.version.outputs.tag_name }}.apk
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
