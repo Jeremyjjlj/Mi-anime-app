@@ -1,13 +1,21 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:open_filex/open_filex.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
+
+const String kAppVersionFallback = '5.1.0';
+const String kGithubRepo = 'Jeremyjjlj/Mi-anime-app';
+const String kAiWorkerUrl = 'https://mi-anime-ia.jeremylopez527.workers.dev/';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -892,6 +900,331 @@ class TranslationService {
   }
 }
 
+class AppUpdateInfo {
+  final String currentVersion;
+  final String latestVersion;
+  final String tagName;
+  final String releaseNotes;
+  final String apkUrl;
+  final String htmlUrl;
+
+  const AppUpdateInfo({
+    required this.currentVersion,
+    required this.latestVersion,
+    required this.tagName,
+    required this.releaseNotes,
+    required this.apkUrl,
+    required this.htmlUrl,
+  });
+}
+
+class AppUpdateService {
+  static Future<String> getCurrentVersion() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      if (info.version.trim().isNotEmpty) return info.version.trim();
+    } catch (_) {}
+    return kAppVersionFallback;
+  }
+
+  static String _cleanVersion(String raw) {
+    final cleaned = raw.trim().replaceFirst(RegExp(r'^[vV]'), '');
+    return cleaned.split('+').first.split('-').first.trim();
+  }
+
+  static int compareVersions(String a, String b) {
+    final pa = _cleanVersion(a).split('.').map((e) => int.tryParse(e) ?? 0).toList();
+    final pb = _cleanVersion(b).split('.').map((e) => int.tryParse(e) ?? 0).toList();
+    final maxLen = math.max(pa.length, pb.length);
+    for (int i = 0; i < maxLen; i++) {
+      final va = i < pa.length ? pa[i] : 0;
+      final vb = i < pb.length ? pb[i] : 0;
+      if (va != vb) return va.compareTo(vb);
+    }
+    return 0;
+  }
+
+  static Future<AppUpdateInfo?> checkForUpdate() async {
+    final current = await getCurrentVersion();
+    final uri = Uri.parse('https://api.github.com/repos/$kGithubRepo/releases/latest');
+    final response = await http
+        .get(
+          uri,
+          headers: {
+            'Accept': 'application/vnd.github+json',
+            'User-Agent': 'MiAnimeApp/$current',
+          },
+        )
+        .timeout(const Duration(seconds: 15));
+
+    if (response.statusCode != 200) {
+      throw Exception('HTTP ${response.statusCode}');
+    }
+
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+    final tagName = (data['tag_name'] ?? '').toString().trim();
+    if (tagName.isEmpty) return null;
+
+    final latest = _cleanVersion(tagName);
+    if (compareVersions(latest, current) <= 0) return null;
+
+    final assets = (data['assets'] as List<dynamic>?) ?? [];
+    String apkUrl = '';
+    for (final rawAsset in assets) {
+      final asset = rawAsset as Map<String, dynamic>;
+      final name = (asset['name'] ?? '').toString().toLowerCase();
+      final url = (asset['browser_download_url'] ?? '').toString();
+      if (name.endsWith('.apk') && url.isNotEmpty) {
+        apkUrl = url;
+        break;
+      }
+    }
+
+    return AppUpdateInfo(
+      currentVersion: current,
+      latestVersion: latest,
+      tagName: tagName,
+      releaseNotes: (data['body'] ?? 'Mejoras y correcciones generales.').toString().trim(),
+      apkUrl: apkUrl,
+      htmlUrl: (data['html_url'] ?? 'https://github.com/$kGithubRepo/releases').toString(),
+    );
+  }
+
+  static Future<void> checkSilentOnStartup(
+    BuildContext context,
+    Color accentColor,
+  ) async {
+    try {
+      final info = await checkForUpdate();
+      if (info != null && context.mounted) {
+        await showUpdateDialog(context, info, accentColor);
+      }
+    } catch (_) {}
+  }
+
+  static Future<void> checkInteractive(
+    BuildContext context,
+    Color accentColor,
+  ) async {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Buscando actualizaciones en GitHub...'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+    try {
+      final info = await checkForUpdate();
+      if (!context.mounted) return;
+      if (info == null) {
+        final current = await getCurrentVersion();
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Ya tienes la última versión (v$current).')),
+        );
+        return;
+      }
+      await showUpdateDialog(context, info, accentColor);
+    } catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No se pudo consultar GitHub Releases. Verifica tu conexión o que el repo sea público.'),
+        ),
+      );
+    }
+  }
+
+  static Future<void> showUpdateDialog(
+    BuildContext context,
+    AppUpdateInfo info,
+    Color accentColor,
+  ) async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            Icon(Icons.system_update_rounded, color: accentColor),
+            const SizedBox(width: 8),
+            const Expanded(child: Text('Nueva actualización')),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: accentColor.withAlpha(35),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  'v${info.currentVersion}  →  v${info.latestVersion}',
+                  style: TextStyle(
+                    color: accentColor,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                info.releaseNotes.isEmpty
+                    ? 'Hay una nueva versión disponible de Mi Anime.'
+                    : info.releaseNotes,
+                style: const TextStyle(fontSize: 13, height: 1.4, color: Colors.white70),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Más tarde'),
+          ),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(backgroundColor: accentColor),
+            onPressed: () {
+              Navigator.pop(ctx);
+              if (info.apkUrl.isNotEmpty) {
+                downloadAndInstallApk(context, info, accentColor);
+              } else {
+                launchUrl(Uri.parse(info.htmlUrl), mode: LaunchMode.externalApplication);
+              }
+            },
+            icon: const Icon(Icons.download_rounded, size: 18),
+            label: const Text('Actualizar'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static Future<void> downloadAndInstallApk(
+    BuildContext context,
+    AppUpdateInfo info,
+    Color accentColor,
+  ) async {
+    final progress = ValueNotifier<double>(0.0);
+    final statusText = ValueNotifier<String>('Conectando con GitHub...');
+    bool cancelled = false;
+    http.Client? client;
+
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: Text('Descargando v${info.latestVersion}'),
+        content: ValueListenableBuilder<double>(
+          valueListenable: progress,
+          builder: (_, value, __) {
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                LinearProgressIndicator(
+                  value: value > 0 && value <= 1 ? value : null,
+                  color: accentColor,
+                  backgroundColor: Colors.white12,
+                  minHeight: 8,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                const SizedBox(height: 12),
+                ValueListenableBuilder<String>(
+                  valueListenable: statusText,
+                  builder: (_, text, __) => Text(
+                    text,
+                    style: const TextStyle(fontSize: 12, color: Colors.white70),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              cancelled = true;
+              client?.close();
+              Navigator.pop(ctx);
+            },
+            child: const Text('Cancelar'),
+          ),
+        ],
+      ),
+    );
+
+    try {
+      client = http.Client();
+      final req = http.Request('GET', Uri.parse(info.apkUrl));
+      final streamed = await client.send(req).timeout(const Duration(seconds: 60));
+      if (streamed.statusCode != 200) {
+        throw Exception('HTTP ${streamed.statusCode}');
+      }
+
+      final total = streamed.contentLength ?? 0;
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/mi_anime_${info.latestVersion}.apk');
+      if (await file.exists()) {
+        await file.delete();
+      }
+      final sink = file.openWrite();
+      int received = 0;
+
+      await for (final chunk in streamed.stream) {
+        if (cancelled) {
+          await sink.close();
+          if (await file.exists()) await file.delete();
+          return;
+        }
+        sink.add(chunk);
+        received += chunk.length;
+        if (total > 0) {
+          final pct = received / total;
+          progress.value = pct;
+          final recMb = (received / (1024 * 1024)).toStringAsFixed(1);
+          final totMb = (total / (1024 * 1024)).toStringAsFixed(1);
+          statusText.value = '$recMb MB / $totMb MB (${(pct * 100).round()}%)';
+        } else {
+          final recMb = (received / (1024 * 1024)).toStringAsFixed(1);
+          statusText.value = 'Descargando... $recMb MB';
+        }
+      }
+      await sink.flush();
+      await sink.close();
+
+      if (context.mounted && !cancelled) {
+        Navigator.of(context, rootNavigator: true).pop();
+        final openResult = await OpenFilex.open(file.path);
+        if (openResult.type != ResultType.done && context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('APK descargado. Si no se abrió solo: ${openResult.message}'),
+            ),
+          );
+          await launchUrl(Uri.parse(info.htmlUrl), mode: LaunchMode.externalApplication);
+        }
+      }
+    } catch (e) {
+      if (context.mounted && !cancelled) {
+        Navigator.of(context, rootNavigator: true).pop();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Error al descargar el APK. Abriendo Release en el navegador...'),
+          ),
+        );
+        await launchUrl(Uri.parse(info.htmlUrl), mode: LaunchMode.externalApplication);
+      }
+    } finally {
+      client?.close();
+      progress.dispose();
+      statusText.dispose();
+    }
+  }
+}
+
 class GeminiAssistantService {
   static Future<String> ask({
     required String apiKey,
@@ -952,6 +1285,107 @@ class GeminiAssistantService {
     if (text.isEmpty) throw Exception('Respuesta vacía.');
     return text;
   }
+
+  static Future<String> askWorker({
+    required String prompt,
+    required List<SavedAnimeEntry> library,
+  }) async {
+    final summary = library.take(20).map((e) {
+      final rating = e.userRating > 0 ? ', nota ${e.userRating}/10' : '';
+      return '${e.item.title} (${e.listStatus}, ${e.watchedEpisodes} ep$rating)';
+    }).join('; ');
+
+    final uri = Uri.parse(kAiWorkerUrl);
+    final response = await http
+        .post(
+          uri,
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'message': prompt,
+            'context': summary,
+          }),
+        )
+        .timeout(const Duration(seconds: 30));
+
+    if (response.statusCode != 200) {
+      throw Exception('Worker HTTP ${response.statusCode}');
+    }
+
+    final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+    final reply = (decoded['reply'] ?? '').toString().trim();
+    if (reply.isEmpty) {
+      throw Exception('Respuesta vacía del servidor IA.');
+    }
+    return reply;
+  }
+
+  static Future<String> askLocalFallback({
+    required String prompt,
+    required List<SavedAnimeEntry> library,
+  }) async {
+    final lower = prompt.toLowerCase();
+    final watching = library.where((e) => e.listStatus == 'Viendo').toList();
+
+    if (lower.contains('viendo') || lower.contains('hoy') || lower.contains('continuar')) {
+      if (watching.isNotEmpty) {
+        final lines = watching.take(5).map((e) {
+          final nextEp = e.watchedEpisodes + 1;
+          return '• ${e.item.title} — te toca el ep. $nextEp';
+        }).join('\n');
+        return 'Según Mi Lista, esto es lo que puedes continuar hoy:\n$lines';
+      }
+    }
+
+    String? genre;
+    if (lower.contains('acción') || lower.contains('accion') || lower.contains('pelea')) {
+      genre = 'Action';
+    } else if (lower.contains('romance') || lower.contains('amor')) {
+      genre = 'Romance';
+    } else if (lower.contains('comedia') || lower.contains('risa')) {
+      genre = 'Comedy';
+    } else if (lower.contains('fantas')) {
+      genre = 'Fantasy';
+    } else if (lower.contains('terror') || lower.contains('miedo')) {
+      genre = 'Horror';
+    } else if (lower.contains('deporte') || lower.contains('futbol') || lower.contains('fútbol')) {
+      genre = 'Sports';
+    } else if (lower.contains('misterio') || lower.contains('suspenso')) {
+      genre = 'Mystery';
+    }
+
+    final result = await AniListService.fetchCatalog(
+      page: 1,
+      perPage: 5,
+      genre: genre,
+      sort: 'SCORE_DESC',
+    );
+    if (result.items.isEmpty) {
+      return 'No pude encontrar recomendaciones ahora mismo. Intenta en unos segundos.';
+    }
+    final titles = result.items.map((a) {
+      final score = a.score > 0 ? ' (★ ${a.score.toStringAsFixed(1)})' : '';
+      return '• ${a.title}$score';
+    }).join('\n');
+    return 'Aquí tienes recomendaciones destacadas de AniList (modo respaldo):\n$titles';
+  }
+
+  static Future<String> askSmart({
+    required String apiKey,
+    required String prompt,
+    required List<SavedAnimeEntry> library,
+  }) async {
+    final trimmedKey = apiKey.trim();
+    if (trimmedKey.isNotEmpty) {
+      try {
+        return await ask(apiKey: trimmedKey, prompt: prompt, library: library);
+      } catch (_) {}
+    }
+    try {
+      return await askWorker(prompt: prompt, library: library);
+    } catch (_) {
+      return await askLocalFallback(prompt: prompt, library: library);
+    }
+  }
 }
 
 class MainShell extends StatefulWidget {
@@ -987,6 +1421,13 @@ class _MainShellState extends State<MainShell> {
   void initState() {
     super.initState();
     _loadData();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      Future.delayed(const Duration(milliseconds: 1500), () {
+        if (mounted) {
+          AppUpdateService.checkSilentOnStartup(context, widget.accentColor);
+        }
+      });
+    });
   }
 
   Future<void> _loadData() async {
@@ -2422,17 +2863,6 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
   Future<void> _send() async {
     final text = _inputController.text.trim();
     if (text.isEmpty || _sending) return;
-    if (widget.apiKey.trim().isEmpty) {
-      setState(() {
-        _messages.add(
-          const _ChatMessage(
-            'Primero añade tu clave gratuita de Gemini API en Ajustes → Asistente IA.',
-            false,
-          ),
-        );
-      });
-      return;
-    }
 
     _inputController.clear();
     setState(() {
@@ -2441,7 +2871,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     });
 
     try {
-      final reply = await GeminiAssistantService.ask(
+      final reply = await GeminiAssistantService.askSmart(
         apiKey: widget.apiKey.trim(),
         prompt: text,
         library: widget.library,
@@ -2455,7 +2885,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _messages.add(_ChatMessage('No pude responder: $e', false));
+          _messages.add(_ChatMessage('No pude responder ahora mismo. Intenta de nuevo.', false));
           _sending = false;
         });
       }
@@ -2479,21 +2909,30 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
       ),
       body: Column(
         children: [
-          if (widget.apiKey.trim().isEmpty)
-            Container(
-              width: double.infinity,
-              margin: const EdgeInsets.fromLTRB(14, 6, 14, 0),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: kSurfaceColor,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: widget.accentColor.withAlpha(140)),
-              ),
-              child: const Text(
-                'Configura tu clave de Gemini API en Ajustes para activar el chat.',
-                style: TextStyle(fontSize: 12, color: Colors.white70),
-              ),
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.fromLTRB(14, 6, 14, 0),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: kSurfaceColor,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: widget.accentColor.withAlpha(90)),
             ),
+            child: Row(
+              children: [
+                Icon(Icons.check_circle_rounded, color: widget.accentColor, size: 15),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    widget.apiKey.trim().isEmpty
+                        ? 'IA pública activa • Lista para chatear sin clave'
+                        : 'Usando tu clave personal de Gemini API',
+                    style: const TextStyle(fontSize: 12, color: Colors.white70),
+                  ),
+                ),
+              ],
+            ),
+          ),
           Expanded(
             child: ListView.builder(
               padding: const EdgeInsets.all(14),
@@ -4304,12 +4743,24 @@ class SettingsPage extends StatelessWidget {
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(16),
             ),
+            leading: Icon(Icons.system_update_rounded, color: accentColor),
+            title: const Text('Buscar actualización'),
+            subtitle: const Text('Versión actual: v$kAppVersionFallback • GitHub Releases'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => AppUpdateService.checkInteractive(context, accentColor),
+          ),
+          const SizedBox(height: 10),
+          ListTile(
+            tileColor: kSurfaceColor,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+            ),
             leading: Icon(Icons.auto_awesome, color: accentColor),
-            title: const Text('Asistente IA (Gemini)'),
+            title: const Text('Asistente IA (Opcional)'),
             subtitle: Text(
               geminiApiKey.isEmpty
-                  ? 'Sin clave configurada'
-                  : 'Clave guardada en este dispositivo',
+                  ? 'IA pública activa • Clave Gemini opcional'
+                  : 'Usando tu clave personal de Gemini',
             ),
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => _showGeminiKeyDialog(context),
@@ -4361,7 +4812,7 @@ class SettingsPage extends StatelessWidget {
           const SizedBox(height: 18),
           const Center(
             child: Text(
-              'Mi Anime v5.0.0 • Datos de AniList',
+              'Mi Anime v5.1.0 • Datos de AniList',
               style: TextStyle(color: Colors.white54, fontSize: 12),
             ),
           ),
