@@ -13,7 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-const String kAppVersionFallback = '5.1.0';
+const String kAppVersionFallback = '5.2.2';
 const String kGithubRepo = 'Jeremyjjlj/Mi-anime-app';
 const String kAiWorkerUrl = 'https://mi-anime-ia.jeremylopez527.workers.dev/';
 
@@ -138,7 +138,7 @@ class _MiAnimeAppState extends State<MiAnimeApp> {
     final accent = kAccentOptions[_accentIndex].color;
 
     return MaterialApp(
-      title: 'Mi Anime',
+      title: 'Grizzly',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         brightness: Brightness.dark,
@@ -154,11 +154,261 @@ class _MiAnimeAppState extends State<MiAnimeApp> {
           elevation: 0,
         ),
       ),
-      home: MainShell(
-        accentIndex: _accentIndex,
-        accentColor: accent,
-        onAccentChanged: _setAccent,
+      home: GrizzlySplashGate(
+        child: MainShell(
+          accentIndex: _accentIndex,
+          accentColor: accent,
+          onAccentChanged: _setAccent,
+        ),
       ),
+    );
+  }
+}
+
+class _NeonRingPainter extends CustomPainter {
+  final double progress;
+  final double glow;
+
+  const _NeonRingPainter({required this.progress, required this.glow});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final baseRadius = size.width * 0.42;
+    final rect = Rect.fromCircle(center: center, radius: baseRadius);
+
+    // Outer subtle expanding pulse ring
+    final pulseRadius = baseRadius + (progress * 18);
+    final pulsePaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0
+      ..shader = const SweepGradient(
+        colors: [
+          Color(0xFFFF4D6D),
+          Color(0xFF00D4FF),
+          Color(0xFFFF4D6D),
+        ],
+      ).createShader(Rect.fromCircle(center: center, radius: pulseRadius))
+      ..color = Colors.white.withAlpha(((1.0 - progress) * 140 * glow).round().clamp(0, 255));
+    canvas.drawCircle(center, pulseRadius, pulsePaint);
+
+    // Main rotating neon gradient halo
+    final ringPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.2
+      ..maskFilter = MaskFilter.blur(BlurStyle.normal, 4.0 + glow * 8.0)
+      ..shader = SweepGradient(
+        startAngle: 0,
+        endAngle: math.pi * 2,
+        transform: GradientRotation(progress * math.pi * 2),
+        colors: [
+          const Color(0xFFFF4D6D).withAlpha((220 * glow).round().clamp(0, 255)),
+          const Color(0xFF9B5DE5).withAlpha((180 * glow).round().clamp(0, 255)),
+          const Color(0xFF00D4FF).withAlpha((220 * glow).round().clamp(0, 255)),
+          const Color(0xFFFF4D6D).withAlpha((220 * glow).round().clamp(0, 255)),
+        ],
+      ).createShader(rect);
+    canvas.drawCircle(center, baseRadius, ringPaint);
+
+    // Crisp inner neon edge
+    final sharpPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6
+      ..shader = SweepGradient(
+        startAngle: 0,
+        endAngle: math.pi * 2,
+        transform: GradientRotation(progress * math.pi * 2),
+        colors: [
+          const Color(0xFFFF4D6D).withAlpha((255 * glow).round().clamp(0, 255)),
+          const Color(0xFF00D4FF).withAlpha((255 * glow).round().clamp(0, 255)),
+          const Color(0xFFFF4D6D).withAlpha((255 * glow).round().clamp(0, 255)),
+        ],
+      ).createShader(rect);
+    canvas.drawCircle(center, baseRadius, sharpPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _NeonRingPainter oldDelegate) =>
+      oldDelegate.progress != progress || oldDelegate.glow != glow;
+}
+
+class GrizzlySplashGate extends StatefulWidget {
+  final Widget child;
+  const GrizzlySplashGate({super.key, required this.child});
+
+  @override
+  State<GrizzlySplashGate> createState() => _GrizzlySplashGateState();
+}
+
+class _GrizzlySplashGateState extends State<GrizzlySplashGate>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  bool _showSplash = true;
+  bool _fadingOut = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2100),
+    )..addStatusListener((status) {
+        if (status == AnimationStatus.completed && mounted) {
+          setState(() => _fadingOut = true);
+          Future.delayed(const Duration(milliseconds: 460), () {
+            if (mounted) {
+              setState(() => _showSplash = false);
+            }
+          });
+        }
+      });
+    _controller.forward();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        widget.child,
+        if (_showSplash)
+          Positioned.fill(
+            child: IgnorePointer(
+              ignoring: _fadingOut,
+              child: AnimatedOpacity(
+                opacity: _fadingOut ? 0.0 : 1.0,
+                duration: const Duration(milliseconds: 450),
+                curve: Curves.easeOut,
+                child: Container(
+                  color: kBgColor,
+                  child: AnimatedBuilder(
+                    animation: _controller,
+                    builder: (context, _) {
+                      final t = _controller.value;
+                      // Smooth blink/pulse: dim start -> peak glow -> subtle pulse -> settle
+                      final fadeIn = Curves.easeOut.transform((t / 0.28).clamp(0.0, 1.0));
+                      final pulse = 0.72 + 0.28 * math.sin(t * math.pi * 4.0);
+                      final glow = (fadeIn * pulse).clamp(0.0, 1.0);
+                      final textOpacity = Curves.easeOut.transform(
+                        ((t - 0.30) / 0.35).clamp(0.0, 1.0),
+                      );
+                      final logoScale = 0.88 + 0.12 * Curves.easeOutBack.transform(
+                        (t / 0.45).clamp(0.0, 1.0),
+                      );
+                      final ringProgress = ((t - 0.18) / 0.82).clamp(0.0, 1.0);
+
+                      return Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SizedBox(
+                              width: 240,
+                              height: 240,
+                              child: CustomPaint(
+                                painter: _NeonRingPainter(
+                                  progress: ringProgress,
+                                  glow: glow,
+                                ),
+                                child: Center(
+                                  child: Transform.scale(
+                                    scale: logoScale,
+                                    child: Opacity(
+                                      opacity: (0.25 + 0.75 * fadeIn).clamp(0.0, 1.0),
+                                      child: Container(
+                                        width: 148,
+                                        height: 148,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          boxShadow: [
+                                            BoxShadow(
+                                              color: const Color(0xFFFF4D6D)
+                                                  .withAlpha((110 * glow).round().clamp(0, 255)),
+                                              blurRadius: 34,
+                                              spreadRadius: 2,
+                                            ),
+                                            BoxShadow(
+                                              color: const Color(0xFF00D4FF)
+                                                  .withAlpha((100 * glow).round().clamp(0, 255)),
+                                              blurRadius: 38,
+                                              spreadRadius: 2,
+                                            ),
+                                          ],
+                                        ),
+                                        child: ClipOval(
+                                          child: Image.asset(
+                                            'icon.png',
+                                            fit: BoxFit.cover,
+                                            errorBuilder: (_, __, ___) => const Center(
+                                              child: Icon(
+                                                Icons.pets_rounded,
+                                                size: 72,
+                                                color: Color(0xFFFF4D6D),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 28),
+                            Opacity(
+                              opacity: textOpacity,
+                              child: Column(
+                                children: [
+                                  const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        'GRIZZLY',
+                                        style: TextStyle(
+                                          fontSize: 28,
+                                          fontWeight: FontWeight.w900,
+                                          letterSpacing: 3.5,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      Text(
+                                        ' ANIME',
+                                        style: TextStyle(
+                                          fontSize: 28,
+                                          fontWeight: FontWeight.w900,
+                                          letterSpacing: 3.5,
+                                          color: Color(0xFFFF4D6D),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    'STREAMING APP',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w500,
+                                      letterSpacing: 5.0,
+                                      color: Colors.white.withAlpha(155),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
@@ -633,8 +883,9 @@ class AniListService {
 
   static Future<Map<String, dynamic>> _post(
     String query,
-    Map<String, dynamic> variables,
-  ) async {
+    Map<String, dynamic> variables, {
+    int attempt = 0,
+  }) async {
     final response = await http
         .post(
           Uri.parse(_endpoint),
@@ -648,6 +899,20 @@ class AniListService {
           }),
         )
         .timeout(const Duration(seconds: 15));
+
+    if (response.statusCode == 429) {
+      if (attempt < 2) {
+        final retryHeader = int.tryParse(response.headers['retry-after'] ?? '');
+        final waitSec = (retryHeader != null && retryHeader > 0 && retryHeader <= 6)
+            ? retryHeader
+            : (attempt + 1) * 2;
+        await Future.delayed(Duration(seconds: waitSec));
+        return _post(query, variables, attempt: attempt + 1);
+      }
+      throw Exception(
+        'AniList recibió demasiadas consultas (HTTP 429). Espera unos segundos y toca Reintentar.',
+      );
+    }
 
     if (response.statusCode != 200) {
       throw Exception('HTTP ${response.statusCode}');
@@ -1072,7 +1337,7 @@ class AppUpdateService {
               const SizedBox(height: 12),
               Text(
                 info.releaseNotes.isEmpty
-                    ? 'Hay una nueva versión disponible de Mi Anime.'
+                    ? 'Hay una nueva versión disponible de Grizzly Anime.'
                     : info.releaseNotes,
                 style: const TextStyle(fontSize: 13, height: 1.4, color: Colors.white70),
               ),
@@ -1237,7 +1502,7 @@ class GeminiAssistantService {
     }).join('; ');
 
     final systemText =
-        'Eres el asistente de la app "Mi Anime". Responde siempre en español, '
+        'Eres Grizzly IA, asistente de la app "Grizzly Anime". Responde siempre en español, '
         'claro, breve y útil. Si recomiendas anime, usa títulos conocidos y explica en '
         '1 línea por qué encaja. Mi biblioteca actual: '
         '${summary.isEmpty ? "vacía todavía" : summary}.';
@@ -1289,6 +1554,7 @@ class GeminiAssistantService {
   static Future<String> askWorker({
     required String prompt,
     required List<SavedAnimeEntry> library,
+    List<Map<String, String>> history = const [],
   }) async {
     final summary = library.take(20).map((e) {
       final rating = e.userRating > 0 ? ', nota ${e.userRating}/10' : '';
@@ -1303,6 +1569,7 @@ class GeminiAssistantService {
           body: jsonEncode({
             'message': prompt,
             'context': summary,
+            'history': history,
           }),
         )
         .timeout(const Duration(seconds: 30));
@@ -1324,7 +1591,7 @@ class GeminiAssistantService {
     required List<SavedAnimeEntry> library,
   }) async {
     final lower = prompt.toLowerCase();
-    final watching = library.where((e) => e.listStatus == 'Viendo').toList();
+    final watching = library.where((e) => e.listStatus == 'watching').toList();
 
     if (lower.contains('viendo') || lower.contains('hoy') || lower.contains('continuar')) {
       if (watching.isNotEmpty) {
@@ -1373,6 +1640,7 @@ class GeminiAssistantService {
     required String apiKey,
     required String prompt,
     required List<SavedAnimeEntry> library,
+    List<Map<String, String>> history = const [],
   }) async {
     final trimmedKey = apiKey.trim();
     if (trimmedKey.isNotEmpty) {
@@ -1381,7 +1649,7 @@ class GeminiAssistantService {
       } catch (_) {}
     }
     try {
-      return await askWorker(prompt: prompt, library: library);
+      return await askWorker(prompt: prompt, library: library, history: history);
     } catch (_) {
       return await askLocalFallback(prompt: prompt, library: library);
     }
@@ -2049,13 +2317,62 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Future<void> _loadInitial() async {
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-      _page = 1;
-      _bannerIndex = 0;
-    });
+  static const _homeCacheKey = 'home_cache_v521';
+  static const _homeCacheTsKey = 'home_cache_ts_v521';
+
+  Future<List<AnimeItem>> _readHomeCache() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_homeCacheKey);
+      if (raw == null || raw.isEmpty) return [];
+      final decoded = jsonDecode(raw) as List<dynamic>;
+      return decoded
+          .map((e) => AnimeItem.fromMap(e as Map<String, dynamic>))
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> _saveHomeCache(List<AnimeItem> items) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _homeCacheKey,
+        jsonEncode(items.map((e) => e.toMap()).toList()),
+      );
+      await prefs.setInt(_homeCacheTsKey, DateTime.now().millisecondsSinceEpoch);
+    } catch (_) {}
+  }
+
+  Future<void> _loadInitial({bool forceRefresh = false}) async {
+    final cached = await _readHomeCache();
+    final prefs = await SharedPreferences.getInstance();
+    final lastTs = prefs.getInt(_homeCacheTsKey) ?? 0;
+    final ageMs = DateTime.now().millisecondsSinceEpoch - lastTs;
+    final isFresh = cached.isNotEmpty && ageMs < const Duration(minutes: 30).inMilliseconds;
+
+    if (cached.isNotEmpty && mounted) {
+      setState(() {
+        _featured = cached.take(6).toList();
+        _airing = cached;
+        _hasNextPage = true;
+        _isLoading = false;
+        _errorMessage = null;
+        _page = 1;
+        _bannerIndex = 0;
+      });
+      _startAutoSlide();
+      if (isFresh && !forceRefresh) return;
+    } else if (mounted) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+        _page = 1;
+        _bannerIndex = 0;
+      });
+    }
+
     try {
       final result = await AniListService.fetchAnime(
         page: 1,
@@ -2063,20 +2380,24 @@ class _HomePageState extends State<HomePage> {
         status: 'RELEASING',
         sort: const ['TRENDING_DESC'],
       );
+      if (result.items.isNotEmpty) {
+        await _saveHomeCache(result.items);
+      }
       if (mounted) {
         setState(() {
           _featured = result.items.take(6).toList();
           _airing = result.items;
           _hasNextPage = result.hasNextPage;
           _isLoading = false;
+          _errorMessage = null;
         });
         _startAutoSlide();
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && _airing.isEmpty) {
         setState(() {
           _isLoading = false;
-          _errorMessage = 'No se pudo cargar Inicio.\nDetalle: $e';
+          _errorMessage = 'No se pudo cargar Inicio.\n$e';
         });
       }
     }
@@ -2146,6 +2467,12 @@ class _HomePageState extends State<HomePage> {
           apiKey: widget.geminiApiKey,
           accentColor: widget.accentColor,
           library: widget.library,
+          collections: widget.collections,
+          getEntry: widget.getEntry,
+          onUpsertEntry: widget.onUpsertEntry,
+          onRemoveEntry: widget.onRemoveEntry,
+          onToggleCollection: widget.onToggleCollection,
+          onCreateCollection: widget.onCreateCollection,
         ),
       ),
     );
@@ -2178,11 +2505,11 @@ class _HomePageState extends State<HomePage> {
         title: Row(
           children: [
             const Text(
-              'MI',
+              'GRIZZLY',
               style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1),
             ),
             Text(
-              'ANIME',
+              ' ANIME',
               style: TextStyle(
                 fontWeight: FontWeight.w900,
                 letterSpacing: 1,
@@ -2596,6 +2923,7 @@ class _WeeklyCalendarPageState extends State<WeeklyCalendarPage> {
   static const _dayLabels = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
   List<AiringSlot> _slots = [];
   bool _loading = true;
+  bool _onlyMyList = false;
   String? _error;
 
   @override
@@ -2640,6 +2968,25 @@ class _WeeklyCalendarPageState extends State<WeeklyCalendarPage> {
             'Estrenos de la semana',
             style: TextStyle(fontWeight: FontWeight.bold),
           ),
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: 10),
+              child: FilterChip(
+                label: const Text(
+                  'Solo Mi Lista',
+                  style: TextStyle(fontSize: 11),
+                ),
+                selected: _onlyMyList,
+                selectedColor: widget.accentColor.withAlpha(65),
+                checkmarkColor: widget.accentColor,
+                side: BorderSide(
+                  color: _onlyMyList ? widget.accentColor : Colors.white24,
+                ),
+                visualDensity: VisualDensity.compact,
+                onSelected: (v) => setState(() => _onlyMyList = v),
+              ),
+            ),
+          ],
           bottom: TabBar(
             isScrollable: true,
             tabAlignment: TabAlignment.start,
@@ -2678,7 +3025,11 @@ class _WeeklyCalendarPageState extends State<WeeklyCalendarPage> {
                         final dt = DateTime.fromMillisecondsSinceEpoch(
                           s.airingAtUnix * 1000,
                         );
-                        return dt.weekday - 1 == dayIdx;
+                        if (dt.weekday - 1 != dayIdx) return false;
+                        if (_onlyMyList && widget.getEntry(s.item.id) == null) {
+                          return false;
+                        }
+                        return true;
                       }).toList();
 
                       if (daySlots.isEmpty) {
@@ -2825,18 +3176,36 @@ class _ChatMessage {
   final String text;
   final bool isUser;
   const _ChatMessage(this.text, this.isUser);
+
+  Map<String, dynamic> toMap() => {'text': text, 'isUser': isUser};
+  factory _ChatMessage.fromMap(Map<String, dynamic> m) => _ChatMessage(
+        (m['text'] ?? '').toString(),
+        m['isUser'] == true,
+      );
 }
 
 class AiAssistantPage extends StatefulWidget {
   final String apiKey;
   final Color accentColor;
   final List<SavedAnimeEntry> library;
+  final List<CustomCollection> collections;
+  final SavedAnimeEntry? Function(int id) getEntry;
+  final Future<void> Function(SavedAnimeEntry entry) onUpsertEntry;
+  final Future<void> Function(int id) onRemoveEntry;
+  final Future<void> Function(String colId, int animeId) onToggleCollection;
+  final Future<void> Function(String name) onCreateCollection;
 
   const AiAssistantPage({
     super.key,
     required this.apiKey,
     required this.accentColor,
     required this.library,
+    required this.collections,
+    required this.getEntry,
+    required this.onUpsertEntry,
+    required this.onRemoveEntry,
+    required this.onToggleCollection,
+    required this.onCreateCollection,
   });
 
   @override
@@ -2844,50 +3213,212 @@ class AiAssistantPage extends StatefulWidget {
 }
 
 class _AiAssistantPageState extends State<AiAssistantPage> {
+  static const _chatStorageKey = 'ai_chat_history_v52';
+  static const _welcomeMsg = _ChatMessage(
+    '¡Hola! Soy Grizzly IA. Puedo recomendarte animes según Mi Lista, '
+    'adivinar un título si me lo describes o decirte en qué orden ver una saga.',
+    false,
+  );
+
   final TextEditingController _inputController = TextEditingController();
-  final List<_ChatMessage> _messages = [
-    const _ChatMessage(
-      '¡Hola! Soy tu guía de anime. Puedo recomendarte títulos según Mi Lista, '
-      'buscar un anime si lo describes o decirte en qué orden ver una saga.',
-      false,
-    ),
-  ];
+  final ScrollController _scrollController = ScrollController();
+  final List<_ChatMessage> _messages = [_welcomeMsg];
   bool _sending = false;
+  bool _openingAnime = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadHistory();
+  }
 
   @override
   void dispose() {
     _inputController.dispose();
+    _scrollController.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadHistory() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_chatStorageKey);
+      if (raw != null && raw.isNotEmpty) {
+        final list = jsonDecode(raw) as List<dynamic>;
+        final loaded = list
+            .map((e) => _ChatMessage.fromMap(e as Map<String, dynamic>))
+            .where((m) => m.text.trim().isNotEmpty)
+            .toList();
+        if (loaded.isNotEmpty && mounted) {
+          setState(() {
+            _messages
+              ..clear()
+              ..addAll(loaded);
+          });
+          _scrollToBottom();
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveHistory() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final trimmed = _messages.length > 40
+          ? _messages.sublist(_messages.length - 40)
+          : _messages;
+      await prefs.setString(
+        _chatStorageKey,
+        jsonEncode(trimmed.map((e) => e.toMap()).toList()),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _resetChat() async {
+    setState(() {
+      _messages
+        ..clear()
+        ..add(_welcomeMsg);
+    });
+    await _saveHistory();
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scrollController.hasClients) {
+        _scrollController.animateTo(
+          _scrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  List<String> _extractAnimeTitles(String text) {
+    final results = <String>[];
+    final seen = <String>{};
+    final patterns = [
+      RegExp(r'\*\*([^*\n]{3,48})\*\*'),
+      RegExp(r'"([^"\n]{3,48})"'),
+    ];
+    for (final p in patterns) {
+      for (final m in p.allMatches(text)) {
+        final candidate = (m.group(1) ?? '').trim();
+        final lower = candidate.toLowerCase();
+        if (candidate.length < 3 ||
+            lower.contains('grizzly') ||
+            lower.contains('mi lista') ||
+            lower.startsWith('http') ||
+            lower.endsWith(':') ||
+            RegExp(r'^\d+[.)]?$').hasMatch(candidate)) {
+          continue;
+        }
+        if (seen.add(lower)) {
+          results.add(candidate);
+          if (results.length >= 4) return results;
+        }
+      }
+    }
+    return results;
+  }
+
+  Future<void> _openAnimeByTitle(String title) async {
+    if (_openingAnime) return;
+    setState(() => _openingAnime = true);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Buscando "$title" en AniList...'),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+    try {
+      final res = await AniListService.fetchAnime(
+        page: 1,
+        perPage: 1,
+        search: title,
+        sort: const ['SEARCH_MATCH'],
+      );
+      if (!mounted) return;
+      if (res.items.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No encontré "$title" en AniList.')),
+        );
+      } else {
+        final item = res.items.first;
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => AnimeDetailPage(
+              item: item,
+              heroTag: 'ai_${item.id}_${DateTime.now().millisecondsSinceEpoch}',
+              accentColor: widget.accentColor,
+              collections: widget.collections,
+              getEntry: widget.getEntry,
+              onUpsertEntry: widget.onUpsertEntry,
+              onRemoveEntry: widget.onRemoveEntry,
+              onToggleCollection: widget.onToggleCollection,
+              onCreateCollection: widget.onCreateCollection,
+            ),
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No se pudo abrir la ficha ahora mismo.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _openingAnime = false);
+    }
   }
 
   Future<void> _send() async {
     final text = _inputController.text.trim();
     if (text.isEmpty || _sending) return;
 
+    final nonWelcome = _messages.skip(1).toList();
+    final histStart = math.max(0, nonWelcome.length - 8);
+    final historyPayload = nonWelcome
+        .sublist(histStart)
+        .map((m) => {
+              'role': m.isUser ? 'user' : 'assistant',
+              'content': m.text,
+            })
+        .toList();
+
     _inputController.clear();
     setState(() {
       _messages.add(_ChatMessage(text, true));
       _sending = true;
     });
+    _scrollToBottom();
+    await _saveHistory();
 
     try {
       final reply = await GeminiAssistantService.askSmart(
         apiKey: widget.apiKey.trim(),
         prompt: text,
         library: widget.library,
+        history: historyPayload,
       );
       if (mounted) {
         setState(() {
           _messages.add(_ChatMessage(reply, false));
           _sending = false;
         });
+        _scrollToBottom();
+        await _saveHistory();
       }
     } catch (e) {
       if (mounted) {
         setState(() {
-          _messages.add(_ChatMessage('No pude responder ahora mismo. Intenta de nuevo.', false));
+          _messages.add(
+            const _ChatMessage('No pude responder ahora mismo. Intenta de nuevo.', false),
+          );
           _sending = false;
         });
+        _scrollToBottom();
       }
     }
   }
@@ -2901,11 +3432,18 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
             Icon(Icons.auto_awesome, color: widget.accentColor, size: 20),
             const SizedBox(width: 8),
             const Text(
-              'Guía IA',
+              'Grizzly IA',
               style: TextStyle(fontWeight: FontWeight.bold),
             ),
           ],
         ),
+        actions: [
+          IconButton(
+            tooltip: 'Nueva charla',
+            icon: const Icon(Icons.delete_sweep_rounded),
+            onPressed: _messages.length <= 1 ? null : _resetChat,
+          ),
+        ],
       ),
       body: Column(
         children: [
@@ -2925,7 +3463,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
                 Expanded(
                   child: Text(
                     widget.apiKey.trim().isEmpty
-                        ? 'IA pública activa • Lista para chatear sin clave'
+                        ? 'IA pública activa • Memoria e historial guardados'
                         : 'Usando tu clave personal de Gemini API',
                     style: const TextStyle(fontSize: 12, color: Colors.white70),
                   ),
@@ -2935,30 +3473,71 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
           ),
           Expanded(
             child: ListView.builder(
+              controller: _scrollController,
               padding: const EdgeInsets.all(14),
               itemCount: _messages.length,
               itemBuilder: (context, index) {
                 final msg = _messages[index];
+                final titles = (!msg.isUser && index > 0)
+                    ? _extractAnimeTitles(msg.text)
+                    : const <String>[];
                 return Align(
                   alignment:
                       msg.isUser ? Alignment.centerRight : Alignment.centerLeft,
-                  child: Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
-                    ),
-                    constraints: BoxConstraints(
-                      maxWidth: MediaQuery.of(context).size.width * 0.82,
-                    ),
-                    decoration: BoxDecoration(
-                      color: msg.isUser ? widget.accentColor : kSurfaceColor,
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Text(
-                      msg.text,
-                      style: const TextStyle(fontSize: 14, height: 1.4),
-                    ),
+                  child: Column(
+                    crossAxisAlignment: msg.isUser
+                        ? CrossAxisAlignment.end
+                        : CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 6),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        constraints: BoxConstraints(
+                          maxWidth: MediaQuery.of(context).size.width * 0.82,
+                        ),
+                        decoration: BoxDecoration(
+                          color: msg.isUser ? widget.accentColor : kSurfaceColor,
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Text(
+                          msg.text,
+                          style: const TextStyle(fontSize: 14, height: 1.4),
+                        ),
+                      ),
+                      if (titles.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: titles
+                                .map(
+                                  (t) => ActionChip(
+                                    avatar: Icon(
+                                      Icons.open_in_new_rounded,
+                                      size: 14,
+                                      color: widget.accentColor,
+                                    ),
+                                    label: Text(
+                                      t,
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                    backgroundColor: kSurfaceLight,
+                                    side: BorderSide(
+                                      color: widget.accentColor.withAlpha(110),
+                                    ),
+                                    onPressed: () => _openAnimeByTitle(t),
+                                  ),
+                                )
+                                .toList(),
+                          ),
+                        )
+                      else
+                        const SizedBox(height: 6),
+                    ],
                   ),
                 );
               },
@@ -3096,11 +3675,32 @@ class _ExplorePageState extends State<ExplorePage> {
     super.dispose();
   }
 
+  static const _catCacheKey = 'cat_covers_cache_v521';
+  static const _catCacheTsKey = 'cat_covers_ts_v521';
+
   Future<void> _loadCategoryCovers() async {
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_catCacheKey);
+      final ts = prefs.getInt(_catCacheTsKey) ?? 0;
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw) as Map<String, dynamic>;
+        final cachedMap = decoded.map((k, v) => MapEntry(k, v.toString()));
+        if (mounted && cachedMap.isNotEmpty) {
+          setState(() => _categoryCovers = cachedMap);
+        }
+        final ageMs = DateTime.now().millisecondsSinceEpoch - ts;
+        if (ageMs < const Duration(hours: 24).inMilliseconds && cachedMap.isNotEmpty) {
+          return;
+        }
+      }
       final covers = await AniListService.fetchCategoryCovers();
-      if (mounted && covers.isNotEmpty) {
-        setState(() => _categoryCovers = covers);
+      if (covers.isNotEmpty) {
+        await prefs.setString(_catCacheKey, jsonEncode(covers));
+        await prefs.setInt(_catCacheTsKey, DateTime.now().millisecondsSinceEpoch);
+        if (mounted) {
+          setState(() => _categoryCovers = covers);
+        }
       }
     } catch (_) {}
   }
@@ -4812,7 +5412,7 @@ class SettingsPage extends StatelessWidget {
           const SizedBox(height: 18),
           const Center(
             child: Text(
-              'Mi Anime v5.1.0 • Datos de AniList',
+              'Grizzly Anime v5.2.2 • Datos de AniList',
               style: TextStyle(color: Colors.white54, fontSize: 12),
             ),
           ),
