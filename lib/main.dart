@@ -13,7 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-const String kAppVersionFallback = '5.2.2';
+const String kAppVersionFallback = '5.2.3';
 const String kGithubRepo = 'Jeremyjjlj/Mi-anime-app';
 const String kAiWorkerUrl = 'https://mi-anime-ia.jeremylopez527.workers.dev/';
 
@@ -245,24 +245,37 @@ class _GrizzlySplashGateState extends State<GrizzlySplashGate>
   late final AnimationController _controller;
   bool _showSplash = true;
   bool _fadingOut = false;
+  bool _mountChild = false;
 
   @override
   void initState() {
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 2100),
+      duration: const Duration(milliseconds: 2600),
     )..addStatusListener((status) {
         if (status == AnimationStatus.completed && mounted) {
           setState(() => _fadingOut = true);
-          Future.delayed(const Duration(milliseconds: 460), () {
+          Future.delayed(const Duration(milliseconds: 500), () {
             if (mounted) {
               setState(() => _showSplash = false);
             }
           });
         }
       });
-    _controller.forward();
+
+    // Esperar al primer frame real visible en Android antes de arrancar la animación
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      Future.delayed(const Duration(milliseconds: 160), () {
+        if (!mounted) return;
+        _controller.forward();
+      });
+      // Montar el catálogo poco después para que la pantalla animada se dibuje al instante
+      Future.delayed(const Duration(milliseconds: 450), () {
+        if (!mounted) return;
+        setState(() => _mountChild = true);
+      });
+    });
   }
 
   @override
@@ -275,7 +288,7 @@ class _GrizzlySplashGateState extends State<GrizzlySplashGate>
   Widget build(BuildContext context) {
     return Stack(
       children: [
-        widget.child,
+        if (_mountChild) widget.child else const ColoredBox(color: kBgColor),
         if (_showSplash)
           Positioned.fill(
             child: IgnorePointer(
@@ -5412,7 +5425,7 @@ class SettingsPage extends StatelessWidget {
           const SizedBox(height: 18),
           const Center(
             child: Text(
-              'Grizzly Anime v5.2.2 • Datos de AniList',
+              'Grizzly Anime v5.2.3 • Datos de AniList',
               style: TextStyle(color: Colors.white54, fontSize: 12),
             ),
           ),
