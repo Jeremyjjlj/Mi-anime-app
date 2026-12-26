@@ -1,16 +1,22 @@
-name: Build APK
+name: Build Mi Anime APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches:
+      - main
+    tags:
+      - 'v*'
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Descargar repositorio
+      - name: Descargar código
         uses: actions/checkout@v4
 
       - name: Configurar Java 17
@@ -24,38 +30,134 @@ jobs:
         with:
           channel: 'stable'
 
-      - name: Preparar proyecto Android
+      - name: Respaldar archivos del proyecto
         run: |
           mkdir -p /tmp/backup
           cp pubspec.yaml /tmp/backup/
           cp -r lib /tmp/backup/
+
+      - name: Generar estructura Android
+        run: |
           flutter create --platforms=android --org com.mianime --project-name mi_anime_app .
-          cp /tmp/backup/pubspec.yaml pubspec.yaml
+          cp /tmp/backup/pubspec.yaml .
           rm -rf lib
-          cp -r /tmp/backup/lib lib
+          cp -r /tmp/backup/lib .
+
+      - name: Configurar permisos en AndroidManifest.xml
+        run: |
           python3 - << 'EOF'
           path = "android/app/src/main/AndroidManifest.xml"
           with open(path, "r", encoding="utf-8") as f:
-              text = f.read()
-          if "android.permission.INTERNET" not in text:
-              text = text.replace(
-                  "<application",
-                  '<uses-permission android:name="android.permission.INTERNET"/>\n    <application',
-                  1,
-              )
-          if "<queries>" not in text:
-              text = text.replace(
-                  "</manifest>",
-                  '    <queries>\n'
-                  '        <intent>\n'
-                  '            <action android:name="android.intent.action.VIEW" />\n'
-                  '            <data android:scheme="https" />\n'
-                  '        </intent>\n'
-                  '    </queries>\n</manifest>',
-                  1,
-              )
+              txt = f.read()
+
+          perms = [
+              '<uses-permission android:name="android.permission.INTERNET"/>',
+              '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>',
+          ]
+          for p in perms:
+              if p not in txt:
+                  txt = txt.replace("<manifest ", "<manifest\n    ", 1) if "<manifest\n" not in txt else txt
+                  txt = txt.replace("<application", f"    {p}\n    <application", 1)
+
+          queries = """    <queries>
+                  <intent>
+                      <action android:name="android.intent.action.VIEW" />
+                      <data android:scheme="https" />
+                  </intent>
+              </queries>"""
+          if 'android:scheme="https"' not in txt:
+              txt = txt.replace("</manifest>", f"{queries}\n</manifest>", 1)
+
           with open(path, "w", encoding="utf-8") as f:
-              f.write(text)
+              f.write(txt)
+          print("AndroidManifest.xml actualizado.")
+          EOF
+
+      - name: Configurar firma fija (Keystore desde GitHub Secrets)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::warning::Secrets de keystore no configurados todavía. Se compilará con firma temporal (debug)."
+            exit 0
+          fi
+
+          echo "$KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
+          cat << EOF > android/key.properties
+          storePassword=$KEYSTORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=upload-keystore.jks
+          EOF
+
+          python3 - << 'EOF'
+          import os, re
+
+          kts_path = "android/app/build.gradle.kts"
+          groovy_path = "android/app/build.gradle"
+
+          if os.path.exists(kts_path):
+              with open(kts_path, "r", encoding="utf-8") as f:
+                  txt = f.read()
+              header = """import java.util.Properties
+          import java.io.FileInputStream
+
+          val keystoreProperties = Properties()
+          val keystorePropertiesFile = rootProject.file("key.properties")
+          if (keystorePropertiesFile.exists()) {
+              keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+          }
+          """
+              if "keystoreProperties" not in txt:
+                  txt = header + "\n" + txt
+              signing_block = """    signingConfigs {
+                  create("release") {
+                      keyAlias = keystoreProperties.getProperty("keyAlias")
+                      keyPassword = keystoreProperties.getProperty("keyPassword")
+                      storeFile = file(keystoreProperties.getProperty("storeFile"))
+                      storePassword = keystoreProperties.getProperty("storePassword")
+                  }
+              }
+          """
+              if 'create("release")' not in txt:
+                  txt = txt.replace("    buildTypes {", signing_block + "\n    buildTypes {", 1)
+              txt = re.sub(
+                  r'signingConfig\s*=\s*signingConfigs\.getByName\("debug"\)',
+                  'signingConfig = signingConfigs.getByName("release")',
+                  txt,
+              )
+              with open(kts_path, "w", encoding="utf-8") as f:
+                  f.write(txt)
+              print("Firma fija aplicada en build.gradle.kts")
+          elif os.path.exists(groovy_path):
+              with open(groovy_path, "r", encoding="utf-8") as f:
+                  txt = f.read()
+              header = """def keystoreProperties = new Properties()
+          def keystorePropertiesFile = rootProject.file('key.properties')
+          if (keystorePropertiesFile.exists()) {
+              keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+          }
+          """
+              if "keystoreProperties" not in txt:
+                  txt = header + "\n" + txt
+              signing_block = """    signingConfigs {
+                  release {
+                      keyAlias keystoreProperties['keyAlias']
+                      keyPassword keystoreProperties['keyPassword']
+                      storeFile file(keystoreProperties['storeFile'])
+                      storePassword keystoreProperties['storePassword']
+                  }
+              }
+          """
+              if "signingConfigs {" not in txt:
+                  txt = txt.replace("    buildTypes {", signing_block + "\n    buildTypes {", 1)
+              txt = txt.replace("signingConfig signingConfigs.debug", "signingConfig signingConfigs.release")
+              with open(groovy_path, "w", encoding="utf-8") as f:
+                  f.write(txt)
+              print("Firma fija aplicada en build.gradle")
           EOF
 
       - name: Instalar dependencias y compilar APK
@@ -63,8 +165,31 @@ jobs:
           flutter pub get
           flutter build apk --release
 
-      - name: Subir APK listo para descargar
+      - name: Leer versión de pubspec.yaml y preparar APK
+        id: version
+        run: |
+          APP_VER=$(grep -E '^version:' pubspec.yaml | sed -E 's/version:[[:space:]]*([^+]+).*/\1/' | tr -d '[:space:]')
+          TAG_NAME="v${APP_VER}"
+          echo "app_ver=${APP_VER}" >> $GITHUB_OUTPUT
+          echo "tag_name=${TAG_NAME}" >> $GITHUB_OUTPUT
+          cp build/app/outputs/flutter-apk/app-release.apk "Mi-Anime-${TAG_NAME}.apk"
+          echo "Preparado Mi-Anime-${TAG_NAME}.apk"
+
+      - name: Subir artefacto APK
         uses: actions/upload-artifact@v4
         with:
-          name: mi-anime-v1-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          name: mi-anime-v${{ steps.version.outputs.app_ver }}-apk
+          path: Mi-Anime-${{ steps.version.outputs.tag_name }}.apk
+
+      - name: Publicar Release automático en GitHub
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag_name }}
+          name: Mi Anime ${{ steps.version.outputs.tag_name }}
+          body: |
+            Actualización automática de Mi Anime ${{ steps.version.outputs.tag_name }}.
+            Descarga e instala el APK directamente desde la app o desde este Release.
+          files: Mi-Anime-${{ steps.version.outputs.tag_name }}.apk
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
