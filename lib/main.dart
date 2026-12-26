@@ -13,7 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-const String kAppVersionFallback = '5.2.3';
+const String kAppVersionFallback = '5.2.5';
 const String kGithubRepo = 'Jeremyjjlj/Mi-anime-app';
 const String kAiWorkerUrl = 'https://mi-anime-ia.jeremylopez527.workers.dev/';
 
@@ -252,11 +252,11 @@ class _GrizzlySplashGateState extends State<GrizzlySplashGate>
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 2600),
+      duration: const Duration(milliseconds: 3800),
     )..addStatusListener((status) {
         if (status == AnimationStatus.completed && mounted) {
           setState(() => _fadingOut = true);
-          Future.delayed(const Duration(milliseconds: 500), () {
+          Future.delayed(const Duration(milliseconds: 620), () {
             if (mounted) {
               setState(() => _showSplash = false);
             }
@@ -264,14 +264,13 @@ class _GrizzlySplashGateState extends State<GrizzlySplashGate>
         }
       });
 
-    // Esperar al primer frame real visible en Android antes de arrancar la animación
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      Future.delayed(const Duration(milliseconds: 160), () {
+      Future.delayed(const Duration(milliseconds: 180), () {
         if (!mounted) return;
         _controller.forward();
       });
-      // Montar el catálogo poco después para que la pantalla animada se dibuje al instante
-      Future.delayed(const Duration(milliseconds: 450), () {
+      // Montar el catálogo mientras brilla el logo para que entre instantáneo
+      Future.delayed(const Duration(milliseconds: 900), () {
         if (!mounted) return;
         setState(() => _mountChild = true);
       });
@@ -295,33 +294,33 @@ class _GrizzlySplashGateState extends State<GrizzlySplashGate>
               ignoring: _fadingOut,
               child: AnimatedOpacity(
                 opacity: _fadingOut ? 0.0 : 1.0,
-                duration: const Duration(milliseconds: 450),
-                curve: Curves.easeOut,
-                child: Container(
+                duration: const Duration(milliseconds: 600),
+                curve: Curves.easeInOut,
+                child: Material(
                   color: kBgColor,
                   child: AnimatedBuilder(
                     animation: _controller,
                     builder: (context, _) {
                       final t = _controller.value;
-                      // Smooth blink/pulse: dim start -> peak glow -> subtle pulse -> settle
-                      final fadeIn = Curves.easeOut.transform((t / 0.28).clamp(0.0, 1.0));
-                      final pulse = 0.72 + 0.28 * math.sin(t * math.pi * 4.0);
+                      // Encendido suave (0-0.25) -> respiración neón lenta (0.25-1.0)
+                      final fadeIn = Curves.easeOut.transform((t / 0.25).clamp(0.0, 1.0));
+                      final pulse = 0.65 + 0.35 * math.sin(t * math.pi * 3.0);
                       final glow = (fadeIn * pulse).clamp(0.0, 1.0);
                       final textOpacity = Curves.easeOut.transform(
-                        ((t - 0.30) / 0.35).clamp(0.0, 1.0),
+                        ((t - 0.22) / 0.30).clamp(0.0, 1.0),
                       );
-                      final logoScale = 0.88 + 0.12 * Curves.easeOutBack.transform(
-                        (t / 0.45).clamp(0.0, 1.0),
+                      final logoScale = 0.86 + 0.14 * Curves.easeOutCubic.transform(
+                        (t / 0.42).clamp(0.0, 1.0),
                       );
-                      final ringProgress = ((t - 0.18) / 0.82).clamp(0.0, 1.0);
+                      final ringProgress = ((t - 0.12) / 0.88).clamp(0.0, 1.0);
 
                       return Center(
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             SizedBox(
-                              width: 240,
-                              height: 240,
+                              width: 270,
+                              height: 270,
                               child: CustomPaint(
                                 painter: _NeonRingPainter(
                                   progress: ringProgress,
@@ -331,36 +330,39 @@ class _GrizzlySplashGateState extends State<GrizzlySplashGate>
                                   child: Transform.scale(
                                     scale: logoScale,
                                     child: Opacity(
-                                      opacity: (0.25 + 0.75 * fadeIn).clamp(0.0, 1.0),
+                                      opacity: (0.20 + 0.80 * fadeIn).clamp(0.0, 1.0),
                                       child: Container(
-                                        width: 148,
-                                        height: 148,
+                                        width: 186,
+                                        height: 186,
                                         decoration: BoxDecoration(
                                           shape: BoxShape.circle,
                                           boxShadow: [
                                             BoxShadow(
                                               color: const Color(0xFFFF4D6D)
-                                                  .withAlpha((110 * glow).round().clamp(0, 255)),
-                                              blurRadius: 34,
-                                              spreadRadius: 2,
+                                                  .withAlpha((130 * glow).round().clamp(0, 255)),
+                                              blurRadius: 42,
+                                              spreadRadius: 4,
                                             ),
                                             BoxShadow(
                                               color: const Color(0xFF00D4FF)
-                                                  .withAlpha((100 * glow).round().clamp(0, 255)),
-                                              blurRadius: 38,
-                                              spreadRadius: 2,
+                                                  .withAlpha((120 * glow).round().clamp(0, 255)),
+                                              blurRadius: 46,
+                                              spreadRadius: 4,
                                             ),
                                           ],
                                         ),
                                         child: ClipOval(
-                                          child: Image.asset(
-                                            'icon.png',
-                                            fit: BoxFit.cover,
-                                            errorBuilder: (_, __, ___) => const Center(
-                                              child: Icon(
-                                                Icons.pets_rounded,
-                                                size: 72,
-                                                color: Color(0xFFFF4D6D),
+                                          child: Transform.scale(
+                                            scale: 1.38,
+                                            child: Image.asset(
+                                              'icon.png',
+                                              fit: BoxFit.cover,
+                                              errorBuilder: (_, __, ___) => const Center(
+                                                child: Icon(
+                                                  Icons.pets_rounded,
+                                                  size: 84,
+                                                  color: Color(0xFFFF4D6D),
+                                                ),
                                               ),
                                             ),
                                           ),
@@ -371,7 +373,7 @@ class _GrizzlySplashGateState extends State<GrizzlySplashGate>
                                 ),
                               ),
                             ),
-                            const SizedBox(height: 28),
+                            const SizedBox(height: 26),
                             Opacity(
                               opacity: textOpacity,
                               child: Column(
@@ -382,6 +384,7 @@ class _GrizzlySplashGateState extends State<GrizzlySplashGate>
                                       Text(
                                         'GRIZZLY',
                                         style: TextStyle(
+                                          decoration: TextDecoration.none,
                                           fontSize: 28,
                                           fontWeight: FontWeight.w900,
                                           letterSpacing: 3.5,
@@ -391,6 +394,7 @@ class _GrizzlySplashGateState extends State<GrizzlySplashGate>
                                       Text(
                                         ' ANIME',
                                         style: TextStyle(
+                                          decoration: TextDecoration.none,
                                           fontSize: 28,
                                           fontWeight: FontWeight.w900,
                                           letterSpacing: 3.5,
@@ -403,10 +407,11 @@ class _GrizzlySplashGateState extends State<GrizzlySplashGate>
                                   Text(
                                     'STREAMING APP',
                                     style: TextStyle(
+                                      decoration: TextDecoration.none,
                                       fontSize: 12,
                                       fontWeight: FontWeight.w500,
                                       letterSpacing: 5.0,
-                                      color: Colors.white.withAlpha(155),
+                                      color: Colors.white.withAlpha(165),
                                     ),
                                   ),
                                 ],
@@ -4500,13 +4505,98 @@ class _MyListPageState extends State<MyListPage> {
   Widget _buildGrid(List<SavedAnimeEntry> entries, String prefix) {
     final processed = _filterAndSort(entries);
     if (processed.isEmpty) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(24),
-          child: Text(
-            'Aún no hay animes aquí.',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.white60),
+      Widget deckCard(double angle, double dx, Color tint, IconData icon) {
+        return Transform.translate(
+          offset: Offset(dx, 0),
+          child: Transform.rotate(
+            angle: angle,
+            child: Container(
+              width: 96,
+              height: 136,
+              decoration: BoxDecoration(
+                color: tint,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: widget.accentColor.withAlpha(80),
+                  width: 1.2,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withAlpha(110),
+                    blurRadius: 16,
+                    offset: const Offset(0, 8),
+                  ),
+                ],
+              ),
+              child: Icon(icon, size: 36, color: widget.accentColor.withAlpha(180)),
+            ),
+          ),
+        );
+      }
+
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(28, 12, 28, 110),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                height: 158,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    deckCard(-0.20, -44, const Color(0xFF1E2235), Icons.movie_filter_rounded),
+                    deckCard(0.20, 44, const Color(0xFF1E2235), Icons.auto_awesome_rounded),
+                    deckCard(0.0, 0, const Color(0xFF252A40), Icons.play_arrow_rounded),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 22),
+              const Text(
+                'Tu aventura empieza aquí',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Guarda animes y aparecerán en esta lista',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: Colors.white60),
+              ),
+              const SizedBox(height: 22),
+              SizedBox(
+                width: 210,
+                height: 46,
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: widget.accentColor,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(24),
+                    ),
+                  ),
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => ExplorePage(
+                          collections: widget.collections,
+                          gridColumns: widget.gridColumns,
+                          accentColor: widget.accentColor,
+                          getEntry: widget.getEntry,
+                          onUpsertEntry: widget.onUpsertEntry,
+                          onRemoveEntry: widget.onRemoveEntry,
+                          onToggleCollection: widget.onToggleCollection,
+                          onCreateCollection: widget.onCreateCollection,
+                        ),
+                      ),
+                    );
+                  },
+                  child: const Text(
+                    'Explorar animes',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       );
@@ -5425,12 +5515,62 @@ class SettingsPage extends StatelessWidget {
           const SizedBox(height: 18),
           const Center(
             child: Text(
-              'Grizzly Anime v5.2.3 • Datos de AniList',
+              'Grizzly Anime v5.2.5 • Datos de AniList',
               style: TextStyle(color: Colors.white54, fontSize: 12),
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+class _ShimmerPlaceholder extends StatefulWidget {
+  const _ShimmerPlaceholder();
+
+  @override
+  State<_ShimmerPlaceholder> createState() => _ShimmerPlaceholderState();
+}
+
+class _ShimmerPlaceholderState extends State<_ShimmerPlaceholder>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1300),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _ctrl,
+      builder: (_, __) {
+        final s = _ctrl.value * 2.0 - 0.5;
+        return DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment(s - 1.0, -0.3),
+              end: Alignment(s + 1.0, 0.3),
+              colors: const [
+                Color(0xFF1A1D2B),
+                Color(0xFF282D42),
+                Color(0xFF1A1D2B),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -5475,9 +5615,7 @@ class _AnimeCard extends StatelessWidget {
                         fit: BoxFit.cover,
                         loadingBuilder: (context, child, progress) {
                           if (progress == null) return child;
-                          return const Center(
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          );
+                          return const _ShimmerPlaceholder();
                         },
                         errorBuilder: (_, __, ___) => const Center(
                           child: Icon(Icons.broken_image_outlined, size: 32),
