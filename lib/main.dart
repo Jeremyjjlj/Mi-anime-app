@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -293,17 +294,23 @@ class SavedAnimeEntry {
   final AnimeItem item;
   final String listStatus; // 'watching', 'plan', 'completed'
   final int watchedEpisodes;
+  final int userRating; // 0 = sin calificar, 1..10
+  final String note;
 
   SavedAnimeEntry({
     required this.item,
     required this.listStatus,
     required this.watchedEpisodes,
+    this.userRating = 0,
+    this.note = '',
   });
 
   Map<String, dynamic> toMap() => {
         'item': item.toMap(),
         'list_status': listStatus,
         'watched_episodes': watchedEpisodes,
+        'user_rating': userRating,
+        'note': note,
       };
 
   factory SavedAnimeEntry.fromMap(Map<String, dynamic> map) {
@@ -311,6 +318,8 @@ class SavedAnimeEntry {
       item: AnimeItem.fromMap(map['item'] as Map<String, dynamic>),
       listStatus: (map['list_status'] as String?) ?? 'plan',
       watchedEpisodes: (map['watched_episodes'] as num?)?.toInt() ?? 0,
+      userRating: (map['user_rating'] as num?)?.toInt() ?? 0,
+      note: (map['note'] as String?) ?? '',
     );
   }
 }
@@ -327,14 +336,71 @@ class AnimeExtrasResult {
   AnimeExtrasResult({required this.related, required this.recommendations});
 }
 
+class CategoryOption {
+  final String key;
+  final String label;
+  final String? genre;
+  final String? tag;
+
+  const CategoryOption({
+    required this.key,
+    required this.label,
+    this.genre,
+    this.tag,
+  });
+}
+
+const List<CategoryOption> kExploreCategories = [
+  CategoryOption(key: 'all', label: 'Todos'),
+  CategoryOption(key: 'action', label: 'Acción', genre: 'Action'),
+  CategoryOption(key: 'adventure', label: 'Aventura', genre: 'Adventure'),
+  CategoryOption(key: 'fantasy', label: 'Fantasía', genre: 'Fantasy'),
+  CategoryOption(key: 'comedy', label: 'Comedia', genre: 'Comedy'),
+  CategoryOption(key: 'romance', label: 'Romance', genre: 'Romance'),
+  CategoryOption(key: 'isekai', label: 'Isekai', tag: 'Isekai'),
+  CategoryOption(key: 'mystery', label: 'Misterio', genre: 'Mystery'),
+  CategoryOption(key: 'scifi', label: 'Sci-Fi', genre: 'Sci-Fi'),
+  CategoryOption(key: 'drama', label: 'Drama', genre: 'Drama'),
+  CategoryOption(
+    key: 'supernatural',
+    label: 'Sobrenatural',
+    genre: 'Supernatural',
+  ),
+  CategoryOption(key: 'sports', label: 'Deportes', genre: 'Sports'),
+  CategoryOption(key: 'horror', label: 'Terror', genre: 'Horror'),
+  CategoryOption(key: 'slice', label: 'Recuentos', genre: 'Slice of Life'),
+  CategoryOption(key: 'psych', label: 'Psicológico', genre: 'Psychological'),
+  CategoryOption(key: 'mecha', label: 'Mecha', genre: 'Mecha'),
+];
+
 class AniListService {
   static const String _endpoint = 'https://graphql.anilist.co';
 
   static const String _listQuery = '''
-    query (\$page: Int, \$perPage: Int, \$search: String, \$genre: String, \$status: MediaStatus, \$sort: [MediaSort]) {
+    query (
+      \$page: Int,
+      \$perPage: Int,
+      \$search: String,
+      \$genre: String,
+      \$tag: String,
+      \$status: MediaStatus,
+      \$format: MediaFormat,
+      \$seasonYear: Int,
+      \$sort: [MediaSort]
+    ) {
       Page(page: \$page, perPage: \$perPage) {
         pageInfo { hasNextPage }
-        media(type: ANIME, isAdult: false, search: \$search, genre: \$genre, status: \$status, sort: \$sort) {
+        media(
+          type: ANIME,
+          isAdult: false,
+          search: \$search,
+          genre: \$genre,
+          tag: \$tag,
+          status: \$status,
+          format: \$format,
+          seasonYear: \$seasonYear,
+          sort: \$sort
+        ) {
           id
           title { romaji english }
           coverImage { large extraLarge }
@@ -425,7 +491,10 @@ class AniListService {
     int perPage = 24,
     String? search,
     String? genre,
+    String? tag,
     String? status,
+    String? format,
+    int? seasonYear,
     List<String> sort = const ['TRENDING_DESC'],
   }) async {
     final variables = <String, dynamic>{
@@ -439,8 +508,17 @@ class AniListService {
     if (genre != null && genre.isNotEmpty) {
       variables['genre'] = genre;
     }
+    if (tag != null && tag.isNotEmpty) {
+      variables['tag'] = tag;
+    }
     if (status != null && status.isNotEmpty) {
       variables['status'] = status;
+    }
+    if (format != null && format.isNotEmpty) {
+      variables['format'] = format;
+    }
+    if (seasonYear != null) {
+      variables['seasonYear'] = seasonYear;
     }
 
     final decoded = await _post(_listQuery, variables);
@@ -454,6 +532,40 @@ class AniListService {
         .toList();
 
     return AniListPageResult(items: items, hasNextPage: hasNextPage);
+  }
+
+  /// Obtiene una portada real representativa para cada categoría en una sola petición.
+  static Future<Map<String, String>> fetchCategoryCovers() async {
+    final buf = StringBuffer('query {');
+    for (final cat in kExploreCategories) {
+      final args = <String>[
+        'type: ANIME',
+        'isAdult: false',
+        'sort: [POPULARITY_DESC]',
+      ];
+      if (cat.genre != null) {
+        args.add('genre: "${cat.genre}"');
+      }
+      if (cat.tag != null) {
+        args.add('tag: "${cat.tag}"');
+      }
+      buf.write(
+        '${cat.key}: Media(${args.join(', ')}) { coverImage { large } } ',
+      );
+    }
+    buf.write('}');
+
+    final decoded = await _post(buf.toString(), const {});
+    final data = (decoded['data'] as Map<String, dynamic>?) ?? {};
+    final covers = <String, String>{};
+    for (final cat in kExploreCategories) {
+      final media = data[cat.key] as Map<String, dynamic>?;
+      final img = media?['coverImage']?['large'] as String?;
+      if (img != null && img.isNotEmpty) {
+        covers[cat.key] = img;
+      }
+    }
+    return covers;
   }
 
   static Future<AnimeExtrasResult> fetchExtras(int animeId) async {
@@ -575,7 +687,7 @@ class _MainShellState extends State<MainShell> {
   static const _gridColsKey = 'grid_cols_v2';
 
   int _selectedIndex = 0; // 0: Inicio, 1: Explorar, 2: Mi Lista, 3: Ajustes
-  int _gridColumns = 2;
+  int _gridColumns = 3;
   bool _menuOpen = false;
   List<SavedAnimeEntry> _library = [];
 
@@ -648,6 +760,23 @@ class _MainShellState extends State<MainShell> {
     await _saveLibrary();
   }
 
+  String _exportLibraryJson() {
+    return jsonEncode(_library.map((e) => e.toMap()).toList());
+  }
+
+  Future<int> _importLibraryJson(String rawJson) async {
+    final decoded = jsonDecode(rawJson) as List<dynamic>;
+    final imported = decoded
+        .map((e) => SavedAnimeEntry.fromMap(e as Map<String, dynamic>))
+        .where((e) => e.item.id != 0)
+        .toList();
+    setState(() {
+      _library = imported;
+    });
+    await _saveLibrary();
+    return imported.length;
+  }
+
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.of(context).padding.bottom;
@@ -659,6 +788,7 @@ class _MainShellState extends State<MainShell> {
             index: _selectedIndex,
             children: [
               HomePage(
+                library: _library,
                 gridColumns: _gridColumns,
                 accentColor: widget.accentColor,
                 getEntry: _getEntry,
@@ -688,10 +818,11 @@ class _MainShellState extends State<MainShell> {
                 onAccentChanged: widget.onAccentChanged,
                 onGridColumnsChanged: _setGridColumns,
                 onClearLibrary: _clearLibrary,
+                onExportJson: _exportLibraryJson,
+                onImportJson: _importLibraryJson,
               ),
             ],
           ),
-          // Fondo atenuado y difuminado mientras el abanico está abierto
           IgnorePointer(
             ignoring: !_menuOpen,
             child: AnimatedOpacity(
@@ -708,7 +839,6 @@ class _MainShellState extends State<MainShell> {
               ),
             ),
           ),
-          // Menú radial en abanico
           Positioned(
             left: 0,
             right: 0,
@@ -843,10 +973,6 @@ class _FanRadialMenuState extends State<FanRadialMenu>
     });
   }
 
-  void _toggle() {
-    widget.onOpenChanged(!widget.isOpen);
-  }
-
   @override
   Widget build(BuildContext context) {
     const double radius = 114;
@@ -861,14 +987,12 @@ class _FanRadialMenuState extends State<FanRadialMenu>
             alignment: Alignment.bottomCenter,
             clipBehavior: Clip.none,
             children: [
-              // Los 4 botones radiales del abanico
               for (int i = 0; i < _items.length; i++)
                 _buildRadialButton(_items[i], i, radius),
-              // Botón central fijo
               Padding(
                 padding: const EdgeInsets.only(bottom: 4),
                 child: GestureDetector(
-                  onTap: _toggle,
+                  onTap: () => widget.onOpenChanged(!widget.isOpen),
                   child: Container(
                     width: 52,
                     height: 52,
@@ -902,7 +1026,6 @@ class _FanRadialMenuState extends State<FanRadialMenu>
   }
 
   Widget _buildRadialButton(_FanItemData data, int order, double radius) {
-    // Entrada escalonada para que el abanico se abra de forma muy vistosa
     final start = order * 0.09;
     final end = (start + 0.72).clamp(0.0, 1.0);
     final curved = CurvedAnimation(
@@ -993,6 +1116,7 @@ class _FanRadialMenuState extends State<FanRadialMenu>
 }
 
 class HomePage extends StatefulWidget {
+  final List<SavedAnimeEntry> library;
   final int gridColumns;
   final Color accentColor;
   final SavedAnimeEntry? Function(int id) getEntry;
@@ -1001,6 +1125,7 @@ class HomePage extends StatefulWidget {
 
   const HomePage({
     super.key,
+    required this.library,
     required this.gridColumns,
     required this.accentColor,
     required this.getEntry,
@@ -1015,6 +1140,7 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   final ScrollController _scrollController = ScrollController();
   final PageController _bannerController = PageController(viewportFraction: 0.9);
+  Timer? _autoSlideTimer;
 
   List<AnimeItem> _featured = [];
   List<AnimeItem> _airing = [];
@@ -1034,9 +1160,26 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    _autoSlideTimer?.cancel();
     _scrollController.dispose();
     _bannerController.dispose();
     super.dispose();
+  }
+
+  void _startAutoSlide() {
+    _autoSlideTimer?.cancel();
+    if (_featured.length <= 1) return;
+    _autoSlideTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (!mounted || !_bannerController.hasClients || _featured.isEmpty) {
+        return;
+      }
+      final next = (_bannerIndex + 1) % _featured.length;
+      _bannerController.animateToPage(
+        next,
+        duration: const Duration(milliseconds: 520),
+        curve: Curves.easeOutCubic,
+      );
+    });
   }
 
   void _onScroll() {
@@ -1054,6 +1197,7 @@ class _HomePageState extends State<HomePage> {
       _isLoading = true;
       _errorMessage = null;
       _page = 1;
+      _bannerIndex = 0;
     });
     try {
       final result = await AniListService.fetchAnime(
@@ -1069,6 +1213,7 @@ class _HomePageState extends State<HomePage> {
           _hasNextPage = result.hasNextPage;
           _isLoading = false;
         });
+        _startAutoSlide();
       }
     } catch (e) {
       if (mounted) {
@@ -1118,8 +1263,28 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  Future<void> _quickIncrement(SavedAnimeEntry entry) async {
+    final maxEps = entry.item.episodes;
+    var next = entry.watchedEpisodes + 1;
+    if (maxEps != null && next > maxEps) next = maxEps;
+    final nextStatus =
+        (maxEps != null && next >= maxEps) ? 'completed' : entry.listStatus;
+    await widget.onUpsertEntry(
+      SavedAnimeEntry(
+        item: entry.item,
+        listStatus: nextStatus,
+        watchedEpisodes: next,
+        userRating: entry.userRating,
+        note: entry.note,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final watchingList =
+        widget.library.where((e) => e.listStatus == 'watching').toList();
+
     return Scaffold(
       appBar: AppBar(
         title: Row(
@@ -1184,8 +1349,10 @@ class _HomePageState extends State<HomePage> {
                                 child: PageView.builder(
                                   controller: _bannerController,
                                   itemCount: _featured.length,
-                                  onPageChanged: (i) =>
-                                      setState(() => _bannerIndex = i),
+                                  onPageChanged: (i) {
+                                    setState(() => _bannerIndex = i);
+                                    _startAutoSlide();
+                                  },
                                   itemBuilder: (context, index) {
                                     final item = _featured[index];
                                     final heroTag = 'banner_${item.id}';
@@ -1194,7 +1361,8 @@ class _HomePageState extends State<HomePage> {
                                         : item.imageUrl;
                                     return Padding(
                                       padding: const EdgeInsets.symmetric(
-                                          horizontal: 6),
+                                        horizontal: 6,
+                                      ),
                                       child: GestureDetector(
                                         onTap: () => _openDetail(item, heroTag),
                                         child: ClipRRect(
@@ -1228,7 +1396,11 @@ class _HomePageState extends State<HomePage> {
                                                     colors: [
                                                       Colors.transparent,
                                                       Color.fromARGB(
-                                                          235, 10, 12, 18),
+                                                        235,
+                                                        10,
+                                                        12,
+                                                        18,
+                                                      ),
                                                     ],
                                                   ),
                                                 ),
@@ -1297,7 +1469,8 @@ class _HomePageState extends State<HomePage> {
                                   (i) => AnimatedContainer(
                                     duration: const Duration(milliseconds: 220),
                                     margin: const EdgeInsets.symmetric(
-                                        horizontal: 3),
+                                      horizontal: 3,
+                                    ),
                                     width: i == _bannerIndex ? 18 : 6,
                                     height: 6,
                                     decoration: BoxDecoration(
@@ -1307,6 +1480,136 @@ class _HomePageState extends State<HomePage> {
                                       borderRadius: BorderRadius.circular(4),
                                     ),
                                   ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      if (watchingList.isNotEmpty)
+                        SliverToBoxAdapter(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Padding(
+                                padding: EdgeInsets.fromLTRB(16, 18, 16, 10),
+                                child: Text(
+                                  'Continuar viendo',
+                                  style: TextStyle(
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                              SizedBox(
+                                height: 92,
+                                child: ListView.separated(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                  ),
+                                  scrollDirection: Axis.horizontal,
+                                  itemCount: watchingList.length,
+                                  separatorBuilder: (_, __) =>
+                                      const SizedBox(width: 10),
+                                  itemBuilder: (context, index) {
+                                    final entry = watchingList[index];
+                                    final tag = 'cont_${entry.item.id}_$index';
+                                    final maxEps = entry.item.episodes;
+                                    final pct = (maxEps != null && maxEps > 0)
+                                        ? (entry.watchedEpisodes / maxEps)
+                                            .clamp(0.0, 1.0)
+                                        : 0.0;
+                                    return GestureDetector(
+                                      onTap: () => _openDetail(entry.item, tag),
+                                      child: Container(
+                                        width: 252,
+                                        padding: const EdgeInsets.all(8),
+                                        decoration: BoxDecoration(
+                                          color: kSurfaceColor,
+                                          borderRadius:
+                                              BorderRadius.circular(14),
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            ClipRRect(
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                              child: SizedBox(
+                                                width: 54,
+                                                height: 76,
+                                                child: Hero(
+                                                  tag: tag,
+                                                  child: entry.item.imageUrl
+                                                          .isNotEmpty
+                                                      ? Image.network(
+                                                          entry.item.imageUrl,
+                                                          fit: BoxFit.cover,
+                                                        )
+                                                      : Container(
+                                                          color: kBgColor,
+                                                        ),
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 10),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                mainAxisAlignment:
+                                                    MainAxisAlignment.center,
+                                                children: [
+                                                  Text(
+                                                    entry.item.title,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: const TextStyle(
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                      fontSize: 13,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 4),
+                                                  Text(
+                                                    'Ep. ${entry.watchedEpisodes} / ${maxEps ?? '?'}',
+                                                    style: const TextStyle(
+                                                      fontSize: 11,
+                                                      color: Colors.white70,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 6),
+                                                  ClipRRect(
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                      4,
+                                                    ),
+                                                    child:
+                                                        LinearProgressIndicator(
+                                                      value: pct,
+                                                      minHeight: 4,
+                                                      backgroundColor:
+                                                          Colors.white12,
+                                                      color: widget.accentColor,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            IconButton.filledTonal(
+                                              tooltip: 'Sumar +1 episodio',
+                                              onPressed: () =>
+                                                  _quickIncrement(entry),
+                                              icon: const Icon(
+                                                Icons.plus_one,
+                                                size: 18,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  },
                                 ),
                               ),
                             ],
@@ -1365,16 +1668,10 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
-class _GenreOption {
+class _FilterOption {
   final String label;
   final String? value;
-  const _GenreOption(this.label, this.value);
-}
-
-class _SortOption {
-  final String label;
-  final String value;
-  const _SortOption(this.label, this.value);
+  const _FilterOption(this.label, this.value);
 }
 
 class ExplorePage extends StatefulWidget {
@@ -1398,37 +1695,39 @@ class ExplorePage extends StatefulWidget {
 }
 
 class _ExplorePageState extends State<ExplorePage> {
-  static const List<_GenreOption> _genres = [
-    _GenreOption('Todos', null),
-    _GenreOption('Acción', 'Action'),
-    _GenreOption('Aventura', 'Adventure'),
-    _GenreOption('Fantasía', 'Fantasy'),
-    _GenreOption('Comedia', 'Comedy'),
-    _GenreOption('Romance', 'Romance'),
-    _GenreOption('Misterio', 'Mystery'),
-    _GenreOption('Sci-Fi', 'Sci-Fi'),
-    _GenreOption('Drama', 'Drama'),
-    _GenreOption('Sobrenatural', 'Supernatural'),
-    _GenreOption('Deportes', 'Sports'),
-    _GenreOption('Terror', 'Horror'),
-    _GenreOption('Recuentos', 'Slice of Life'),
-    _GenreOption('Psicológico', 'Psychological'),
-    _GenreOption('Mecha', 'Mecha'),
+  static const List<_FilterOption> _sorts = [
+    _FilterOption('Mejor puntuación', 'SCORE_DESC'),
+    _FilterOption('Tendencia', 'TRENDING_DESC'),
+    _FilterOption('Más populares', 'POPULARITY_DESC'),
+    _FilterOption('Más recientes', 'START_DATE_DESC'),
   ];
 
-  static const List<_SortOption> _sorts = [
-    _SortOption('Tendencia', 'TRENDING_DESC'),
-    _SortOption('Mejor puntuación', 'SCORE_DESC'),
-    _SortOption('Más populares', 'POPULARITY_DESC'),
-    _SortOption('Más recientes', 'START_DATE_DESC'),
+  static const List<_FilterOption> _formats = [
+    _FilterOption('Todos', null),
+    _FilterOption('TV', 'TV'),
+    _FilterOption('Película', 'MOVIE'),
+    _FilterOption('OVA', 'OVA'),
+    _FilterOption('Especial', 'SPECIAL'),
+  ];
+
+  static const List<_FilterOption> _statuses = [
+    _FilterOption('Todos', null),
+    _FilterOption('En emisión', 'RELEASING'),
+    _FilterOption('Finalizado', 'FINISHED'),
+    _FilterOption('Próximamente', 'NOT_YET_RELEASED'),
   ];
 
   final TextEditingController _searchController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
 
   List<AnimeItem> _items = [];
-  int _genreIndex = 0;
-  int _sortIndex = 1;
+  Map<String, String> _categoryCovers = {};
+  int _categoryIndex = 0;
+  int _sortIndex = 0;
+  int _formatIndex = 0;
+  int _statusIndex = 0;
+  int? _selectedYear;
+
   int _page = 1;
   bool _hasNextPage = true;
   bool _isLoading = true;
@@ -1439,6 +1738,7 @@ class _ExplorePageState extends State<ExplorePage> {
   void initState() {
     super.initState();
     _scrollController.addListener(_onScroll);
+    _loadCategoryCovers();
     _fetchFirstPage();
   }
 
@@ -1447,6 +1747,17 @@ class _ExplorePageState extends State<ExplorePage> {
     _searchController.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadCategoryCovers() async {
+    try {
+      final covers = await AniListService.fetchCategoryCovers();
+      if (mounted && covers.isNotEmpty) {
+        setState(() => _categoryCovers = covers);
+      }
+    } catch (_) {
+      // Si falla, las burbujas muestran ícono/color limpio.
+    }
   }
 
   void _onScroll() {
@@ -1459,6 +1770,9 @@ class _ExplorePageState extends State<ExplorePage> {
     }
   }
 
+  bool get _hasActiveFilters =>
+      _formatIndex != 0 || _statusIndex != 0 || _selectedYear != null;
+
   Future<void> _fetchFirstPage() async {
     setState(() {
       _isLoading = true;
@@ -1467,12 +1781,17 @@ class _ExplorePageState extends State<ExplorePage> {
     });
     try {
       final query = _searchController.text.trim();
+      final cat = kExploreCategories[_categoryIndex];
       final result = await AniListService.fetchAnime(
         page: 1,
         perPage: 24,
         search: query.isNotEmpty ? query : null,
-        genre: _genres[_genreIndex].value,
-        sort: [_sorts[_sortIndex].value],
+        genre: cat.genre,
+        tag: cat.tag,
+        format: _formats[_formatIndex].value,
+        status: _statuses[_statusIndex].value,
+        seasonYear: _selectedYear,
+        sort: [_sorts[_sortIndex].value ?? 'SCORE_DESC'],
       );
       if (mounted) {
         setState(() {
@@ -1496,12 +1815,17 @@ class _ExplorePageState extends State<ExplorePage> {
     final nextPage = _page + 1;
     try {
       final query = _searchController.text.trim();
+      final cat = kExploreCategories[_categoryIndex];
       final result = await AniListService.fetchAnime(
         page: nextPage,
         perPage: 24,
         search: query.isNotEmpty ? query : null,
-        genre: _genres[_genreIndex].value,
-        sort: [_sorts[_sortIndex].value],
+        genre: cat.genre,
+        tag: cat.tag,
+        format: _formats[_formatIndex].value,
+        status: _statuses[_statusIndex].value,
+        seasonYear: _selectedYear,
+        sort: [_sorts[_sortIndex].value ?? 'SCORE_DESC'],
       );
       if (mounted) {
         setState(() {
@@ -1514,6 +1838,166 @@ class _ExplorePageState extends State<ExplorePage> {
     } catch (_) {
       if (mounted) setState(() => _isLoadingMore = false);
     }
+  }
+
+  void _openFiltersSheet() {
+    int tmpSort = _sortIndex;
+    int tmpFormat = _formatIndex;
+    int tmpStatus = _statusIndex;
+    int? tmpYear = _selectedYear;
+    final years = List<int>.generate(12, (i) => DateTime.now().year - i);
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: kSurfaceColor,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Filtros avanzados',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () {
+                            setSheetState(() {
+                              tmpSort = 0;
+                              tmpFormat = 0;
+                              tmpStatus = 0;
+                              tmpYear = null;
+                            });
+                          },
+                          child: const Text('Limpiar'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Ordenar por',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: List.generate(_sorts.length, (i) {
+                        return ChoiceChip(
+                          label: Text(_sorts[i].label),
+                          selected: tmpSort == i,
+                          onSelected: (_) => setSheetState(() => tmpSort = i),
+                        );
+                      }),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Formato',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: List.generate(_formats.length, (i) {
+                        return ChoiceChip(
+                          label: Text(_formats[i].label),
+                          selected: tmpFormat == i,
+                          onSelected: (_) => setSheetState(() => tmpFormat = i),
+                        );
+                      }),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Estado',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: List.generate(_statuses.length, (i) {
+                        return ChoiceChip(
+                          label: Text(_statuses[i].label),
+                          selected: tmpStatus == i,
+                          onSelected: (_) => setSheetState(() => tmpStatus = i),
+                        );
+                      }),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Año',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 6),
+                    SizedBox(
+                      height: 38,
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ChoiceChip(
+                              label: const Text('Cualquiera'),
+                              selected: tmpYear == null,
+                              onSelected: (_) =>
+                                  setSheetState(() => tmpYear = null),
+                            ),
+                          ),
+                          ...years.map(
+                            (y) => Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: ChoiceChip(
+                                label: Text(y.toString()),
+                                selected: tmpYear == y,
+                                onSelected: (_) =>
+                                    setSheetState(() => tmpYear = y),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          setState(() {
+                            _sortIndex = tmpSort;
+                            _formatIndex = tmpFormat;
+                            _statusIndex = tmpStatus;
+                            _selectedYear = tmpYear;
+                          });
+                          _fetchFirstPage();
+                        },
+                        child: const Text('Aplicar filtros'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 
   void _openDetail(AnimeItem item, String heroTag) {
@@ -1537,93 +2021,181 @@ class _ExplorePageState extends State<ExplorePage> {
       appBar: AppBar(
         title: const Text(
           'Explorar',
-          style: TextStyle(fontWeight: FontWeight.bold),
+          style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900),
         ),
-        actions: [
-          PopupMenuButton<int>(
-            icon: const Icon(Icons.sort_rounded),
-            tooltip: 'Ordenar por',
-            onSelected: (index) {
-              setState(() => _sortIndex = index);
-              _fetchFirstPage();
-            },
-            itemBuilder: (context) => List.generate(
-              _sorts.length,
-              (i) => PopupMenuItem(
-                value: i,
-                child: Row(
-                  children: [
-                    Icon(
-                      i == _sortIndex
-                          ? Icons.radio_button_checked
-                          : Icons.radio_button_off,
-                      size: 18,
-                      color: i == _sortIndex
-                          ? widget.accentColor
-                          : Colors.white54,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(_sorts[i].label),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
       ),
       body: Column(
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
-            child: TextField(
-              controller: _searchController,
-              textInputAction: TextInputAction.search,
-              onSubmitted: (_) => _fetchFirstPage(),
-              onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(
-                hintText: 'Buscar anime...',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: _searchController.text.isNotEmpty
-                    ? IconButton(
-                        icon: const Icon(Icons.close),
-                        onPressed: () {
-                          _searchController.clear();
-                          setState(() {});
-                          _fetchFirstPage();
-                        },
-                      )
-                    : null,
-                filled: true,
-                fillColor: kSurfaceColor,
-                contentPadding: const EdgeInsets.symmetric(vertical: 0),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  borderSide: BorderSide.none,
-                ),
-              ),
-            ),
-          ),
+          // Burbujas circulares de categorías con portada real del anime correspondiente
           SizedBox(
-            height: 42,
+            height: 102,
             child: ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 14),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
               scrollDirection: Axis.horizontal,
-              itemCount: _genres.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemCount: kExploreCategories.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 12),
               itemBuilder: (context, index) {
-                final g = _genres[index];
-                return ChoiceChip(
-                  label: Text(g.label),
-                  selected: index == _genreIndex,
-                  onSelected: (_) {
-                    setState(() => _genreIndex = index);
+                final cat = kExploreCategories[index];
+                final selected = index == _categoryIndex;
+                final coverUrl = _categoryCovers[cat.key];
+
+                return GestureDetector(
+                  onTap: () {
+                    setState(() => _categoryIndex = index);
                     _fetchFirstPage();
                   },
+                  child: SizedBox(
+                    width: 68,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 220),
+                          width: 64,
+                          height: 64,
+                          padding: EdgeInsets.all(selected ? 2.5 : 1.5),
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: selected
+                                  ? widget.accentColor
+                                  : Colors.white24,
+                              width: selected ? 2.2 : 1.0,
+                            ),
+                            boxShadow: selected
+                                ? [
+                                    BoxShadow(
+                                      color: widget.accentColor.withAlpha(110),
+                                      blurRadius: 10,
+                                      spreadRadius: 1,
+                                    ),
+                                  ]
+                                : null,
+                          ),
+                          child: ClipOval(
+                            child: coverUrl != null && coverUrl.isNotEmpty
+                                ? Image.network(
+                                    coverUrl,
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (_, __, ___) => Container(
+                                      color: kSurfaceColor,
+                                      child: const Icon(
+                                        Icons.category_outlined,
+                                        size: 22,
+                                        color: Colors.white54,
+                                      ),
+                                    ),
+                                  )
+                                : Container(
+                                    color: kSurfaceColor,
+                                    child: Icon(
+                                      Icons.auto_awesome_outlined,
+                                      size: 22,
+                                      color: selected
+                                          ? widget.accentColor
+                                          : Colors.white54,
+                                    ),
+                                  ),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          cat.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight:
+                                selected ? FontWeight.bold : FontWeight.w500,
+                            color:
+                                selected ? widget.accentColor : Colors.white70,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 );
               },
             ),
           ),
-          const SizedBox(height: 8),
+          // Barra de búsqueda debajo de las burbujas + botón de filtros avanzados
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 2, 14, 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _searchController,
+                    textInputAction: TextInputAction.search,
+                    onSubmitted: (_) => _fetchFirstPage(),
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      hintText: 'Título, estudio o personaje...',
+                      prefixIcon: Icon(Icons.search, color: widget.accentColor),
+                      suffixIcon: _searchController.text.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.close, size: 18),
+                              onPressed: () {
+                                _searchController.clear();
+                                setState(() {});
+                                _fetchFirstPage();
+                              },
+                            )
+                          : null,
+                      filled: true,
+                      fillColor: kSurfaceColor,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 0),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(24),
+                        borderSide: BorderSide(
+                          color: Colors.white.withAlpha(35),
+                        ),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(24),
+                        borderSide: BorderSide(
+                          color: Colors.white.withAlpha(35),
+                        ),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(24),
+                        borderSide: BorderSide(
+                          color: widget.accentColor,
+                          width: 1.4,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                InkWell(
+                  borderRadius: BorderRadius.circular(24),
+                  onTap: _openFiltersSheet,
+                  child: Container(
+                    width: 48,
+                    height: 48,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: _hasActiveFilters
+                          ? widget.accentColor
+                          : kSurfaceColor,
+                      border: Border.all(
+                        color: _hasActiveFilters
+                            ? widget.accentColor
+                            : Colors.white.withAlpha(35),
+                      ),
+                    ),
+                    child: Icon(
+                      Icons.tune_rounded,
+                      color: _hasActiveFilters ? Colors.white : Colors.white70,
+                      size: 21,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
           Expanded(
             child: _isLoading
                 ? const Center(child: CircularProgressIndicator())
@@ -1668,7 +2240,8 @@ class _ExplorePageState extends State<ExplorePage> {
                                 if (index >= _items.length) {
                                   return const Center(
                                     child: CircularProgressIndicator(
-                                        strokeWidth: 2),
+                                      strokeWidth: 2,
+                                    ),
                                   );
                                 }
                                 final item = _items[index];
@@ -1810,6 +2383,8 @@ class SettingsPage extends StatelessWidget {
   final Future<void> Function(int index) onAccentChanged;
   final Future<void> Function(int cols) onGridColumnsChanged;
   final Future<void> Function() onClearLibrary;
+  final String Function() onExportJson;
+  final Future<int> Function(String rawJson) onImportJson;
 
   const SettingsPage({
     super.key,
@@ -1820,7 +2395,69 @@ class SettingsPage extends StatelessWidget {
     required this.onAccentChanged,
     required this.onGridColumnsChanged,
     required this.onClearLibrary,
+    required this.onExportJson,
+    required this.onImportJson,
   });
+
+  Future<void> _showExportDialog(BuildContext context) async {
+    final jsonText = onExportJson();
+    await Clipboard.setData(ClipboardData(text: jsonText));
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Respaldo JSON copiado al portapapeles.'),
+      ),
+    );
+  }
+
+  Future<void> _showImportDialog(BuildContext context) async {
+    final controller = TextEditingController();
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Importar respaldo JSON'),
+        content: TextField(
+          controller: controller,
+          maxLines: 6,
+          decoration: const InputDecoration(
+            hintText: 'Pega aquí tu respaldo JSON...',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              try {
+                final count = await onImportJson(controller.text.trim());
+                if (ctx.mounted) Navigator.pop(ctx);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Se restauraron $count animes.'),
+                    ),
+                  );
+                }
+              } catch (_) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('El texto pegado no es un respaldo válido.'),
+                    ),
+                  );
+                }
+              }
+            },
+            child: const Text('Restaurar'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1968,6 +2605,32 @@ class SettingsPage extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 16),
+          Container(
+            decoration: BoxDecoration(
+              color: kSurfaceColor,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Column(
+              children: [
+                ListTile(
+                  leading: Icon(Icons.upload_outlined, color: accentColor),
+                  title: const Text('Exportar respaldo'),
+                  subtitle: const Text('Copia Mi Lista en JSON al portapapeles'),
+                  onTap: library.isEmpty
+                      ? null
+                      : () => _showExportDialog(context),
+                ),
+                const Divider(height: 1, indent: 16, endIndent: 16),
+                ListTile(
+                  leading: Icon(Icons.download_outlined, color: accentColor),
+                  title: const Text('Importar respaldo'),
+                  subtitle: const Text('Restaura tu lista desde un JSON'),
+                  onTap: () => _showImportDialog(context),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
           ListTile(
             tileColor: kSurfaceColor,
             shape: RoundedRectangleBorder(
@@ -1984,7 +2647,7 @@ class SettingsPage extends StatelessWidget {
                       builder: (ctx) => AlertDialog(
                         title: const Text('¿Limpiar Mi Lista?'),
                         content: const Text(
-                          'Se borrarán todos los animes guardados y el progreso de capítulos.',
+                          'Se borrarán todos los animes guardados, notas y progreso de capítulos.',
                         ),
                         actions: [
                           TextButton(
@@ -2006,7 +2669,7 @@ class SettingsPage extends StatelessWidget {
           const SizedBox(height: 20),
           const Center(
             child: Text(
-              'Mi Anime v3.0.0\nDatos obtenidos de AniList GraphQL',
+              'Mi Anime v4.0.0\nDatos obtenidos de AniList GraphQL',
               textAlign: TextAlign.center,
               style: TextStyle(color: Colors.white54, fontSize: 12),
             ),
@@ -2194,6 +2857,8 @@ class AnimeDetailPage extends StatefulWidget {
 }
 
 class _AnimeDetailPageState extends State<AnimeDetailPage> {
+  final TextEditingController _noteController = TextEditingController();
+
   String? _translatedSynopsis;
   bool _showTranslated = false;
   bool _isTranslating = false;
@@ -2206,16 +2871,24 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
   @override
   void initState() {
     super.initState();
+    final existing = widget.getEntry(widget.item.id);
+    if (existing != null && existing.note.isNotEmpty) {
+      _noteController.text = existing.note;
+    }
     _loadExtras();
     _checkCachedTranslation();
+  }
+
+  @override
+  void dispose() {
+    _noteController.dispose();
+    super.dispose();
   }
 
   Future<void> _checkCachedTranslation() async {
     final cached = await TranslationService.getCached(widget.item.id);
     if (cached != null && cached.isNotEmpty && mounted) {
-      setState(() {
-        _translatedSynopsis = cached;
-      });
+      setState(() => _translatedSynopsis = cached);
     }
   }
 
@@ -2287,6 +2960,8 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
           item: widget.item,
           listStatus: status,
           watchedEpisodes: newEps,
+          userRating: existing?.userRating ?? 0,
+          note: existing?.note ?? _noteController.text.trim(),
         ),
       );
     }
@@ -2310,9 +2985,44 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
         item: widget.item,
         listStatus: nextStatus,
         watchedEpisodes: next,
+        userRating: existing?.userRating ?? 0,
+        note: existing?.note ?? _noteController.text.trim(),
       ),
     );
     if (mounted) setState(() {});
+  }
+
+  Future<void> _setUserRating(int rating) async {
+    final existing = widget.getEntry(widget.item.id);
+    await widget.onUpsertEntry(
+      SavedAnimeEntry(
+        item: widget.item,
+        listStatus: existing?.listStatus ?? 'plan',
+        watchedEpisodes: existing?.watchedEpisodes ?? 0,
+        userRating: (existing?.userRating == rating) ? 0 : rating,
+        note: existing?.note ?? _noteController.text.trim(),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _saveNote() async {
+    final existing = widget.getEntry(widget.item.id);
+    await widget.onUpsertEntry(
+      SavedAnimeEntry(
+        item: widget.item,
+        listStatus: existing?.listStatus ?? 'plan',
+        watchedEpisodes: existing?.watchedEpisodes ?? 0,
+        userRating: existing?.userRating ?? 0,
+        note: _noteController.text.trim(),
+      ),
+    );
+    if (mounted) {
+      FocusScope.of(context).unfocus();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Nota guardada.')),
+      );
+    }
   }
 
   Widget _buildMiniRow(String title, List<AnimeItem> list, String prefix) {
@@ -2371,14 +3081,14 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
     final entry = widget.getEntry(item.id);
     final headerImg =
         item.bannerUrl.isNotEmpty ? item.bannerUrl : item.imageUrl;
-    final synopsisText =
-        (_showTranslated && _translatedSynopsis != null)
-            ? _translatedSynopsis!
-            : item.synopsis;
+    final synopsisText = (_showTranslated && _translatedSynopsis != null)
+        ? _translatedSynopsis!
+        : item.synopsis;
     final maxEps = item.episodes;
     final watched = entry?.watchedEpisodes ?? 0;
     final double progressVal =
         (maxEps != null && maxEps > 0) ? (watched / maxEps).clamp(0.0, 1.0) : 0.0;
+    final userRating = entry?.userRating ?? 0;
 
     return Scaffold(
       body: CustomScrollView(
@@ -2572,6 +3282,90 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                     ),
                   ),
                   const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: kSurfaceColor,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          userRating > 0
+                              ? 'Tu puntuación: $userRating / 10'
+                              : 'Tu puntuación personal',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          height: 36,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: 10,
+                            separatorBuilder: (_, __) =>
+                                const SizedBox(width: 6),
+                            itemBuilder: (_, i) {
+                              final scoreVal = i + 1;
+                              final selected = userRating == scoreVal;
+                              return GestureDetector(
+                                onTap: () => _setUserRating(scoreVal),
+                                child: Container(
+                                  width: 34,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: selected
+                                        ? widget.accentColor
+                                        : kBgColor,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: selected
+                                          ? widget.accentColor
+                                          : Colors.white24,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    '$scoreVal',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                      color: selected
+                                          ? Colors.white
+                                          : Colors.white70,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: _noteController,
+                          maxLines: 2,
+                          decoration: InputDecoration(
+                            hintText: 'Añade una nota personal...',
+                            filled: true,
+                            fillColor: kBgColor,
+                            contentPadding: const EdgeInsets.all(10),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                              borderSide: BorderSide.none,
+                            ),
+                            suffixIcon: IconButton(
+                              tooltip: 'Guardar nota',
+                              onPressed: _saveNote,
+                              icon: Icon(
+                                Icons.save_outlined,
+                                color: widget.accentColor,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
                   if (item.genres.isNotEmpty) ...[
                     Wrap(
                       spacing: 8,
@@ -2647,11 +3441,7 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                     )
                   else ...[
                     _buildMiniRow('Relacionados', _related, 'rel'),
-                    _buildMiniRow(
-                      'Te puede gustar',
-                      _recommendations,
-                      'rec',
-                    ),
+                    _buildMiniRow('Te puede gustar', _recommendations, 'rec'),
                   ],
                 ],
               ),
