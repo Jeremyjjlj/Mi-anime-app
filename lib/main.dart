@@ -16,6 +16,7 @@ void main() {
 
 const Color kBgColor = Color(0xFF0F111A);
 const Color kSurfaceColor = Color(0xFF1A1D2B);
+const Color kSurfaceLight = Color(0xFF23273A);
 
 class AccentOption {
   final String name;
@@ -29,6 +30,69 @@ const List<AccentOption> kAccentOptions = [
   AccentOption('Cian', Color(0xFF00D4FF)),
   AccentOption('Verde', Color(0xFF10E88A)),
 ];
+
+class RankTier {
+  final String name;
+  final int minEpisodes;
+  final int? maxEpisodes;
+
+  const RankTier(this.name, this.minEpisodes, this.maxEpisodes);
+}
+
+const List<RankTier> kRankTiers = [
+  RankTier('Novato', 0, 20),
+  RankTier('Aldeano', 21, 60),
+  RankTier('Aprendiz', 61, 150),
+  RankTier('Aventurero', 151, 300),
+  RankTier('Guerrero', 301, 600),
+  RankTier('Veterano', 601, 1000),
+  RankTier('Élite', 1001, 1600),
+  RankTier('Maestro', 1601, 2500),
+  RankTier('Leyenda', 2501, 4000),
+  RankTier('Deidad Otaku', 4001, null),
+];
+
+class RankStatus {
+  final RankTier current;
+  final RankTier? next;
+  final double progress;
+  final int remainingToNext;
+
+  const RankStatus({
+    required this.current,
+    required this.next,
+    required this.progress,
+    required this.remainingToNext,
+  });
+
+  static RankStatus compute(int totalEpisodes) {
+    int idx = 0;
+    for (int i = 0; i < kRankTiers.length; i++) {
+      final tier = kRankTiers[i];
+      if (totalEpisodes >= tier.minEpisodes) {
+        idx = i;
+      }
+    }
+    final current = kRankTiers[idx];
+    if (idx >= kRankTiers.length - 1) {
+      return RankStatus(
+        current: current,
+        next: null,
+        progress: 1.0,
+        remainingToNext: 0,
+      );
+    }
+    final next = kRankTiers[idx + 1];
+    final span = (next.minEpisodes - current.minEpisodes).clamp(1, 999999);
+    final done = (totalEpisodes - current.minEpisodes).clamp(0, span);
+    return RankStatus(
+      current: current,
+      next: next,
+      progress: (done / span).clamp(0.03, 1.0),
+      remainingToNext: (next.minEpisodes - totalEpisodes).clamp(0, 999999),
+    );
+  }
+}
 
 class MiAnimeApp extends StatefulWidget {
   const MiAnimeApp({super.key});
@@ -121,6 +185,18 @@ class NextAiringInfo {
         episode: (map['episode'] as num?)?.toInt() ?? 0,
         airingAtUnix: (map['airing_at'] as num?)?.toInt() ?? 0,
       );
+}
+
+class CharacterInfo {
+  final String name;
+  final String imageUrl;
+  final String voiceActorName;
+
+  const CharacterInfo({
+    required this.name,
+    required this.imageUrl,
+    required this.voiceActorName,
+  });
 }
 
 class AnimeItem {
@@ -324,6 +400,32 @@ class SavedAnimeEntry {
   }
 }
 
+class CustomCollection {
+  final String id;
+  final String name;
+  final List<int> animeIds;
+
+  const CustomCollection({
+    required this.id,
+    required this.name,
+    required this.animeIds,
+  });
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'name': name,
+        'anime_ids': animeIds,
+      };
+
+  factory CustomCollection.fromMap(Map<String, dynamic> map) => CustomCollection(
+        id: (map['id'] as String?) ?? '',
+        name: (map['name'] as String?) ?? 'Colección',
+        animeIds: ((map['anime_ids'] as List<dynamic>?) ?? [])
+            .map((e) => (e as num).toInt())
+            .toList(),
+      );
+}
+
 class AniListPageResult {
   final List<AnimeItem> items;
   final bool hasNextPage;
@@ -331,9 +433,29 @@ class AniListPageResult {
 }
 
 class AnimeExtrasResult {
+  final String studioName;
+  final List<CharacterInfo> characters;
   final List<AnimeItem> related;
   final List<AnimeItem> recommendations;
-  AnimeExtrasResult({required this.related, required this.recommendations});
+
+  AnimeExtrasResult({
+    required this.studioName,
+    required this.characters,
+    required this.related,
+    required this.recommendations,
+  });
+}
+
+class AiringSlot {
+  final int episode;
+  final int airingAtUnix;
+  final AnimeItem item;
+
+  const AiringSlot({
+    required this.episode,
+    required this.airingAtUnix,
+    required this.item,
+  });
 }
 
 class CategoryOption {
@@ -420,6 +542,20 @@ class AniListService {
   static const String _extrasQuery = '''
     query (\$id: Int) {
       Media(id: \$id, type: ANIME) {
+        studios(isMain: true) {
+          nodes { name }
+        }
+        characters(role: MAIN, sort: [ROLE, FAVOURITES_DESC], perPage: 8) {
+          edges {
+            node {
+              name { full }
+              image { large }
+            }
+            voiceActors(language: JAPANESE, sort: [RELEVANCE]) {
+              name { full }
+            }
+          }
+        }
         relations {
           edges {
             node {
@@ -456,6 +592,31 @@ class AniListService {
               trailer { id site }
               nextAiringEpisode { episode airingAt }
             }
+          }
+        }
+      }
+    }
+  ''';
+
+  static const String _scheduleQuery = '''
+    query (\$start: Int, \$end: Int) {
+      Page(page: 1, perPage: 50) {
+        airingSchedules(airingAt_greater: \$start, airingAt_lesser: \$end, sort: TIME) {
+          episode
+          airingAt
+          media {
+            id
+            isAdult
+            title { romaji english }
+            coverImage { large extraLarge }
+            bannerImage
+            averageScore
+            description(asHtml: false)
+            status
+            episodes
+            genres
+            trailer { id site }
+            nextAiringEpisode { episode airingAt }
           }
         }
       }
@@ -505,21 +666,11 @@ class AniListService {
     if (search != null && search.trim().isNotEmpty) {
       variables['search'] = search.trim();
     }
-    if (genre != null && genre.isNotEmpty) {
-      variables['genre'] = genre;
-    }
-    if (tag != null && tag.isNotEmpty) {
-      variables['tag'] = tag;
-    }
-    if (status != null && status.isNotEmpty) {
-      variables['status'] = status;
-    }
-    if (format != null && format.isNotEmpty) {
-      variables['format'] = format;
-    }
-    if (seasonYear != null) {
-      variables['seasonYear'] = seasonYear;
-    }
+    if (genre != null && genre.isNotEmpty) variables['genre'] = genre;
+    if (tag != null && tag.isNotEmpty) variables['tag'] = tag;
+    if (status != null && status.isNotEmpty) variables['status'] = status;
+    if (format != null && format.isNotEmpty) variables['format'] = format;
+    if (seasonYear != null) variables['seasonYear'] = seasonYear;
 
     final decoded = await _post(_listQuery, variables);
     final pageJson = decoded['data']?['Page'] as Map<String, dynamic>?;
@@ -534,7 +685,7 @@ class AniListService {
     return AniListPageResult(items: items, hasNextPage: hasNextPage);
   }
 
-  /// Obtiene una portada real representativa para cada categoría en una sola petición.
+  /// Obtiene portadas únicas (sin repetir el mismo anime) para cada categoría.
   static Future<Map<String, String>> fetchCategoryCovers() async {
     final buf = StringBuffer('query {');
     for (final cat in kExploreCategories) {
@@ -543,14 +694,10 @@ class AniListService {
         'isAdult: false',
         'sort: [POPULARITY_DESC]',
       ];
-      if (cat.genre != null) {
-        args.add('genre: "${cat.genre}"');
-      }
-      if (cat.tag != null) {
-        args.add('tag: "${cat.tag}"');
-      }
+      if (cat.genre != null) args.add('genre: "${cat.genre}"');
+      if (cat.tag != null) args.add('tag: "${cat.tag}"');
       buf.write(
-        '${cat.key}: Media(${args.join(', ')}) { coverImage { large } } ',
+        '${cat.key}: Page(page: 1, perPage: 8) { media(${args.join(', ')}) { id coverImage { large } } } ',
       );
     }
     buf.write('}');
@@ -558,11 +705,28 @@ class AniListService {
     final decoded = await _post(buf.toString(), const {});
     final data = (decoded['data'] as Map<String, dynamic>?) ?? {};
     final covers = <String, String>{};
+    final usedIds = <int>{};
+
     for (final cat in kExploreCategories) {
-      final media = data[cat.key] as Map<String, dynamic>?;
-      final img = media?['coverImage']?['large'] as String?;
-      if (img != null && img.isNotEmpty) {
-        covers[cat.key] = img;
+      final page = data[cat.key] as Map<String, dynamic>?;
+      final mediaList = (page?['media'] as List<dynamic>?) ?? [];
+      String? chosenUrl;
+      for (final raw in mediaList) {
+        final m = raw as Map<String, dynamic>;
+        final id = (m['id'] as num?)?.toInt() ?? 0;
+        final img = m['coverImage']?['large'] as String?;
+        if (img != null && img.isNotEmpty && !usedIds.contains(id)) {
+          usedIds.add(id);
+          chosenUrl = img;
+          break;
+        }
+      }
+      if (chosenUrl == null && mediaList.isNotEmpty) {
+        final first = mediaList.first as Map<String, dynamic>;
+        chosenUrl = first['coverImage']?['large'] as String?;
+      }
+      if (chosenUrl != null && chosenUrl.isNotEmpty) {
+        covers[cat.key] = chosenUrl;
       }
     }
     return covers;
@@ -571,6 +735,34 @@ class AniListService {
   static Future<AnimeExtrasResult> fetchExtras(int animeId) async {
     final decoded = await _post(_extrasQuery, {'id': animeId});
     final media = decoded['data']?['Media'] as Map<String, dynamic>?;
+
+    String studioName = '';
+    final studioNodes = (media?['studios']?['nodes'] as List<dynamic>?) ?? [];
+    if (studioNodes.isNotEmpty) {
+      studioName =
+          ((studioNodes.first as Map<String, dynamic>)['name'] as String?) ??
+              '';
+    }
+
+    final characters = <CharacterInfo>[];
+    final charEdges = (media?['characters']?['edges'] as List<dynamic>?) ?? [];
+    for (final rawEdge in charEdges) {
+      final edge = rawEdge as Map<String, dynamic>;
+      final node = edge['node'] as Map<String, dynamic>?;
+      if (node == null) continue;
+      final name = (node['name']?['full'] as String?) ?? '';
+      final img = (node['image']?['large'] as String?) ?? '';
+      final vas = (edge['voiceActors'] as List<dynamic>?) ?? [];
+      final vaName = vas.isNotEmpty
+          ? (((vas.first as Map<String, dynamic>)['name']?['full'] as String?) ??
+              '')
+          : '';
+      if (name.isNotEmpty) {
+        characters.add(
+          CharacterInfo(name: name, imageUrl: img, voiceActorName: vaName),
+        );
+      }
+    }
 
     final related = <AnimeItem>[];
     final seenRel = <int>{};
@@ -602,7 +794,43 @@ class AniListService {
       if (recs.length >= 12) break;
     }
 
-    return AnimeExtrasResult(related: related, recommendations: recs);
+    return AnimeExtrasResult(
+      studioName: studioName,
+      characters: characters,
+      related: related,
+      recommendations: recs,
+    );
+  }
+
+  static Future<List<AiringSlot>> fetchWeeklySchedule() async {
+    final now = DateTime.now();
+    final startOfWeek = DateTime(now.year, now.month, now.day)
+        .subtract(Duration(days: now.weekday - 1));
+    final endOfWeek = startOfWeek.add(const Duration(days: 7));
+
+    final decoded = await _post(_scheduleQuery, {
+      'start': startOfWeek.millisecondsSinceEpoch ~/ 1000,
+      'end': endOfWeek.millisecondsSinceEpoch ~/ 1000,
+    });
+
+    final schedules =
+        (decoded['data']?['Page']?['airingSchedules'] as List<dynamic>?) ?? [];
+    final results = <AiringSlot>[];
+    for (final raw in schedules) {
+      final map = raw as Map<String, dynamic>;
+      final media = map['media'] as Map<String, dynamic>?;
+      if (media == null || media['isAdult'] == true) continue;
+      final item = AnimeItem.fromAniList(media);
+      if (item.id == 0) continue;
+      results.add(
+        AiringSlot(
+          episode: (map['episode'] as num?)?.toInt() ?? 0,
+          airingAtUnix: (map['airingAt'] as num?)?.toInt() ?? 0,
+          item: item,
+        ),
+      );
+    }
+    return results;
   }
 }
 
@@ -647,9 +875,7 @@ class TranslationService {
       }
     }
     final translated = buffer.toString().trim();
-    if (translated.isEmpty) {
-      throw Exception('Respuesta de traducción vacía');
-    }
+    if (translated.isEmpty) throw Exception('Respuesta vacía');
 
     final prefs = await SharedPreferences.getInstance();
     Map<String, dynamic> cache = {};
@@ -663,6 +889,68 @@ class TranslationService {
     await prefs.setString(_cacheKey, jsonEncode(cache));
 
     return translated;
+  }
+}
+
+class GeminiAssistantService {
+  static Future<String> ask({
+    required String apiKey,
+    required String prompt,
+    required List<SavedAnimeEntry> library,
+  }) async {
+    final summary = library.take(20).map((e) {
+      final rating = e.userRating > 0 ? ', nota ${e.userRating}/10' : '';
+      return '${e.item.title} (${e.listStatus}, ${e.watchedEpisodes} ep$rating)';
+    }).join('; ');
+
+    final systemText =
+        'Eres el asistente de la app "Mi Anime". Responde siempre en español, '
+        'claro, breve y útil. Si recomiendas anime, usa títulos conocidos y explica en '
+        '1 línea por qué encaja. Mi biblioteca actual: '
+        '${summary.isEmpty ? "vacía todavía" : summary}.';
+
+    final uri = Uri.parse(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey',
+    );
+
+    final response = await http
+        .post(
+          uri,
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'systemInstruction': {
+              'parts': [
+                {'text': systemText}
+              ]
+            },
+            'contents': [
+              {
+                'role': 'user',
+                'parts': [
+                  {'text': prompt}
+                ]
+              }
+            ],
+          }),
+        )
+        .timeout(const Duration(seconds: 25));
+
+    if (response.statusCode != 200) {
+      throw Exception('HTTP ${response.statusCode}: revisa tu clave Gemini');
+    }
+
+    final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+    final candidates = (decoded['candidates'] as List<dynamic>?) ?? [];
+    if (candidates.isEmpty) {
+      throw Exception('Sin respuesta de Gemini.');
+    }
+    final parts = (candidates.first['content']?['parts'] as List<dynamic>?) ?? [];
+    final text = parts
+        .map((p) => (p as Map<String, dynamic>)['text']?.toString() ?? '')
+        .join()
+        .trim();
+    if (text.isEmpty) throw Exception('Respuesta vacía.');
+    return text;
   }
 }
 
@@ -684,12 +972,16 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   static const _libraryKey = 'library_v2';
+  static const _collectionsKey = 'collections_v5';
   static const _gridColsKey = 'grid_cols_v2';
+  static const _geminiKeyStorage = 'gemini_api_key_v5';
 
   int _selectedIndex = 0; // 0: Inicio, 1: Explorar, 2: Mi Lista, 3: Ajustes
   int _gridColumns = 3;
   bool _menuOpen = false;
+  String _geminiApiKey = '';
   List<SavedAnimeEntry> _library = [];
+  List<CustomCollection> _collections = [];
 
   @override
   void initState() {
@@ -700,9 +992,8 @@ class _MainShellState extends State<MainShell> {
   Future<void> _loadData() async {
     final prefs = await SharedPreferences.getInstance();
     final cols = prefs.getInt(_gridColsKey);
-    if (cols == 2 || cols == 3) {
-      _gridColumns = cols!;
-    }
+    if (cols == 2 || cols == 3) _gridColumns = cols!;
+    _geminiApiKey = prefs.getString(_geminiKeyStorage) ?? '';
 
     final rawLib = prefs.getString(_libraryKey);
     if (rawLib != null && rawLib.isNotEmpty) {
@@ -710,6 +1001,16 @@ class _MainShellState extends State<MainShell> {
         final decoded = jsonDecode(rawLib) as List<dynamic>;
         _library = decoded
             .map((e) => SavedAnimeEntry.fromMap(e as Map<String, dynamic>))
+            .toList();
+      } catch (_) {}
+    }
+
+    final rawCol = prefs.getString(_collectionsKey);
+    if (rawCol != null && rawCol.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawCol) as List<dynamic>;
+        _collections = decoded
+            .map((e) => CustomCollection.fromMap(e as Map<String, dynamic>))
             .toList();
       } catch (_) {}
     }
@@ -725,10 +1026,24 @@ class _MainShellState extends State<MainShell> {
     );
   }
 
+  Future<void> _saveCollections() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _collectionsKey,
+      jsonEncode(_collections.map((e) => e.toMap()).toList()),
+    );
+  }
+
   Future<void> _setGridColumns(int cols) async {
     setState(() => _gridColumns = cols);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_gridColsKey, cols);
+  }
+
+  Future<void> _setGeminiApiKey(String key) async {
+    setState(() => _geminiApiKey = key.trim());
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_geminiKeyStorage, _geminiApiKey);
   }
 
   SavedAnimeEntry? _getEntry(int id) {
@@ -751,30 +1066,110 @@ class _MainShellState extends State<MainShell> {
   }
 
   Future<void> _removeEntry(int id) async {
-    setState(() => _library.removeWhere((e) => e.item.id == id));
+    setState(() {
+      _library.removeWhere((e) => e.item.id == id);
+      _collections = _collections
+          .map(
+            (c) => CustomCollection(
+              id: c.id,
+              name: c.name,
+              animeIds: c.animeIds.where((a) => a != id).toList(),
+            ),
+          )
+          .toList();
+    });
     await _saveLibrary();
+    await _saveCollections();
   }
 
   Future<void> _clearLibrary() async {
-    setState(() => _library.clear());
-    await _saveLibrary();
-  }
-
-  String _exportLibraryJson() {
-    return jsonEncode(_library.map((e) => e.toMap()).toList());
-  }
-
-  Future<int> _importLibraryJson(String rawJson) async {
-    final decoded = jsonDecode(rawJson) as List<dynamic>;
-    final imported = decoded
-        .map((e) => SavedAnimeEntry.fromMap(e as Map<String, dynamic>))
-        .where((e) => e.item.id != 0)
-        .toList();
     setState(() {
-      _library = imported;
+      _library.clear();
+      _collections = _collections
+          .map((c) => CustomCollection(id: c.id, name: c.name, animeIds: []))
+          .toList();
     });
     await _saveLibrary();
-    return imported.length;
+    await _saveCollections();
+  }
+
+  Future<void> _createCollection(String name) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return;
+    setState(() {
+      _collections.add(
+        CustomCollection(
+          id: DateTime.now().millisecondsSinceEpoch.toString(),
+          name: trimmed,
+          animeIds: [],
+        ),
+      );
+    });
+    await _saveCollections();
+  }
+
+  Future<void> _deleteCollection(String colId) async {
+    setState(() => _collections.removeWhere((c) => c.id == colId));
+    await _saveCollections();
+  }
+
+  Future<void> _toggleAnimeInCollection(String colId, int animeId) async {
+    setState(() {
+      _collections = _collections.map((c) {
+        if (c.id != colId) return c;
+        final updated = List<int>.from(c.animeIds);
+        if (updated.contains(animeId)) {
+          updated.remove(animeId);
+        } else {
+          updated.add(animeId);
+        }
+        return CustomCollection(id: c.id, name: c.name, animeIds: updated);
+      }).toList();
+    });
+    await _saveCollections();
+  }
+
+  String _exportBackupJson() {
+    return jsonEncode({
+      'version': 5,
+      'library': _library.map((e) => e.toMap()).toList(),
+      'collections': _collections.map((e) => e.toMap()).toList(),
+    });
+  }
+
+  Future<int> _importBackupJson(String rawJson) async {
+    final decoded = jsonDecode(rawJson);
+    List<SavedAnimeEntry> importedLib = [];
+    List<CustomCollection> importedCols = [];
+
+    if (decoded is List<dynamic>) {
+      // Compatible con respaldos de la v4
+      importedLib = decoded
+          .map((e) => SavedAnimeEntry.fromMap(e as Map<String, dynamic>))
+          .where((e) => e.item.id != 0)
+          .toList();
+    } else if (decoded is Map<String, dynamic>) {
+      final rawLib = (decoded['library'] as List<dynamic>?) ?? [];
+      importedLib = rawLib
+          .map((e) => SavedAnimeEntry.fromMap(e as Map<String, dynamic>))
+          .where((e) => e.item.id != 0)
+          .toList();
+      final rawCols = (decoded['collections'] as List<dynamic>?) ?? [];
+      importedCols = rawCols
+          .map((e) => CustomCollection.fromMap(e as Map<String, dynamic>))
+          .where((c) => c.id.isNotEmpty)
+          .toList();
+    } else {
+      throw Exception('Formato no válido');
+    }
+
+    setState(() {
+      _library = importedLib;
+      _collections = importedCols;
+    });
+    await _saveLibrary();
+    await _saveCollections();
+    return importedLib.length;
   }
 
   @override
@@ -789,37 +1184,50 @@ class _MainShellState extends State<MainShell> {
             children: [
               HomePage(
                 library: _library,
+                collections: _collections,
                 gridColumns: _gridColumns,
                 accentColor: widget.accentColor,
+                geminiApiKey: _geminiApiKey,
                 getEntry: _getEntry,
                 onUpsertEntry: _upsertEntry,
                 onRemoveEntry: _removeEntry,
+                onToggleCollection: _toggleAnimeInCollection,
+                onCreateCollection: _createCollection,
               ),
               ExplorePage(
+                collections: _collections,
                 gridColumns: _gridColumns,
                 accentColor: widget.accentColor,
                 getEntry: _getEntry,
                 onUpsertEntry: _upsertEntry,
                 onRemoveEntry: _removeEntry,
+                onToggleCollection: _toggleAnimeInCollection,
+                onCreateCollection: _createCollection,
               ),
               MyListPage(
                 library: _library,
+                collections: _collections,
                 gridColumns: _gridColumns,
                 accentColor: widget.accentColor,
                 getEntry: _getEntry,
                 onUpsertEntry: _upsertEntry,
                 onRemoveEntry: _removeEntry,
+                onCreateCollection: _createCollection,
+                onDeleteCollection: _deleteCollection,
+                onToggleCollection: _toggleAnimeInCollection,
               ),
               SettingsPage(
                 library: _library,
                 gridColumns: _gridColumns,
                 accentIndex: widget.accentIndex,
                 accentColor: widget.accentColor,
+                geminiApiKey: _geminiApiKey,
                 onAccentChanged: widget.onAccentChanged,
                 onGridColumnsChanged: _setGridColumns,
+                onGeminiKeyChanged: _setGeminiApiKey,
                 onClearLibrary: _clearLibrary,
-                onExportJson: _exportLibraryJson,
-                onImportJson: _importLibraryJson,
+                onExportJson: _exportBackupJson,
+                onImportJson: _importBackupJson,
               ),
             ],
           ),
@@ -1117,20 +1525,28 @@ class _FanRadialMenuState extends State<FanRadialMenu>
 
 class HomePage extends StatefulWidget {
   final List<SavedAnimeEntry> library;
+  final List<CustomCollection> collections;
   final int gridColumns;
   final Color accentColor;
+  final String geminiApiKey;
   final SavedAnimeEntry? Function(int id) getEntry;
   final Future<void> Function(SavedAnimeEntry entry) onUpsertEntry;
   final Future<void> Function(int id) onRemoveEntry;
+  final Future<void> Function(String colId, int animeId) onToggleCollection;
+  final Future<void> Function(String name) onCreateCollection;
 
   const HomePage({
     super.key,
     required this.library,
+    required this.collections,
     required this.gridColumns,
     required this.accentColor,
+    required this.geminiApiKey,
     required this.getEntry,
     required this.onUpsertEntry,
     required this.onRemoveEntry,
+    required this.onToggleCollection,
+    required this.onCreateCollection,
   });
 
   @override
@@ -1255,9 +1671,40 @@ class _HomePageState extends State<HomePage> {
           item: item,
           heroTag: heroTag,
           accentColor: widget.accentColor,
+          collections: widget.collections,
           getEntry: widget.getEntry,
           onUpsertEntry: widget.onUpsertEntry,
           onRemoveEntry: widget.onRemoveEntry,
+          onToggleCollection: widget.onToggleCollection,
+          onCreateCollection: widget.onCreateCollection,
+        ),
+      ),
+    );
+  }
+
+  void _openCalendar() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => WeeklyCalendarPage(
+          accentColor: widget.accentColor,
+          collections: widget.collections,
+          getEntry: widget.getEntry,
+          onUpsertEntry: widget.onUpsertEntry,
+          onRemoveEntry: widget.onRemoveEntry,
+          onToggleCollection: widget.onToggleCollection,
+          onCreateCollection: widget.onCreateCollection,
+        ),
+      ),
+    );
+  }
+
+  void _openAiAssistant() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => AiAssistantPage(
+          apiKey: widget.geminiApiKey,
+          accentColor: widget.accentColor,
+          library: widget.library,
         ),
       ),
     );
@@ -1303,6 +1750,18 @@ class _HomePageState extends State<HomePage> {
             ),
           ],
         ),
+        actions: [
+          IconButton(
+            tooltip: 'Calendario semanal',
+            onPressed: _openCalendar,
+            icon: const Icon(Icons.calendar_month_outlined),
+          ),
+          IconButton(
+            tooltip: 'Asistente IA',
+            onPressed: _openAiAssistant,
+            icon: Icon(Icons.auto_awesome, color: widget.accentColor),
+          ),
+        ],
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
@@ -1668,6 +2127,449 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
+class WeeklyCalendarPage extends StatefulWidget {
+  final Color accentColor;
+  final List<CustomCollection> collections;
+  final SavedAnimeEntry? Function(int id) getEntry;
+  final Future<void> Function(SavedAnimeEntry entry) onUpsertEntry;
+  final Future<void> Function(int id) onRemoveEntry;
+  final Future<void> Function(String colId, int animeId) onToggleCollection;
+  final Future<void> Function(String name) onCreateCollection;
+
+  const WeeklyCalendarPage({
+    super.key,
+    required this.accentColor,
+    required this.collections,
+    required this.getEntry,
+    required this.onUpsertEntry,
+    required this.onRemoveEntry,
+    required this.onToggleCollection,
+    required this.onCreateCollection,
+  });
+
+  @override
+  State<WeeklyCalendarPage> createState() => _WeeklyCalendarPageState();
+}
+
+class _WeeklyCalendarPageState extends State<WeeklyCalendarPage> {
+  static const _dayLabels = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+  List<AiringSlot> _slots = [];
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final list = await AniListService.fetchWeeklySchedule();
+      if (mounted) {
+        setState(() {
+          _slots = list;
+          _loading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = 'No se pudo cargar el calendario.\n$e';
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final todayIndex = DateTime.now().weekday - 1;
+
+    return DefaultTabController(
+      length: 7,
+      initialIndex: todayIndex,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text(
+            'Estrenos de la semana',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
+          bottom: TabBar(
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
+            indicatorColor: widget.accentColor,
+            labelColor: widget.accentColor,
+            unselectedLabelColor: Colors.white60,
+            tabs: List.generate(
+              7,
+              (i) => Tab(text: i == todayIndex ? '${_dayLabels[i]} •' : _dayLabels[i]),
+            ),
+          ),
+        ),
+        body: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : _error != null
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(_error!, textAlign: TextAlign.center),
+                          const SizedBox(height: 12),
+                          FilledButton.icon(
+                            onPressed: _load,
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('Reintentar'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                : TabBarView(
+                    children: List.generate(7, (dayIdx) {
+                      final daySlots = _slots.where((s) {
+                        final dt = DateTime.fromMillisecondsSinceEpoch(
+                          s.airingAtUnix * 1000,
+                        );
+                        return dt.weekday - 1 == dayIdx;
+                      }).toList();
+
+                      if (daySlots.isEmpty) {
+                        return const Center(
+                          child: Text(
+                            'Sin estrenos registrados para este día.',
+                            style: TextStyle(color: Colors.white60),
+                          ),
+                        );
+                      }
+
+                      return ListView.separated(
+                        padding: const EdgeInsets.all(14),
+                        itemCount: daySlots.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 10),
+                        itemBuilder: (context, index) {
+                          final slot = daySlots[index];
+                          final dt = DateTime.fromMillisecondsSinceEpoch(
+                            slot.airingAtUnix * 1000,
+                          );
+                          final hh = dt.hour.toString().padLeft(2, '0');
+                          final mm = dt.minute.toString().padLeft(2, '0');
+                          final entry = widget.getEntry(slot.item.id);
+                          final isWatching = entry?.listStatus == 'watching';
+                          final heroTag = 'cal_${slot.item.id}_${dayIdx}_$index';
+
+                          return InkWell(
+                            borderRadius: BorderRadius.circular(14),
+                            onTap: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => AnimeDetailPage(
+                                    item: slot.item,
+                                    heroTag: heroTag,
+                                    accentColor: widget.accentColor,
+                                    collections: widget.collections,
+                                    getEntry: widget.getEntry,
+                                    onUpsertEntry: widget.onUpsertEntry,
+                                    onRemoveEntry: widget.onRemoveEntry,
+                                    onToggleCollection:
+                                        widget.onToggleCollection,
+                                    onCreateCollection:
+                                        widget.onCreateCollection,
+                                  ),
+                                ),
+                              );
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: kSurfaceColor,
+                                borderRadius: BorderRadius.circular(14),
+                                border: isWatching
+                                    ? Border.all(
+                                        color: widget.accentColor,
+                                        width: 1.4,
+                                      )
+                                    : null,
+                              ),
+                              child: Row(
+                                children: [
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: SizedBox(
+                                      width: 52,
+                                      height: 74,
+                                      child: Hero(
+                                        tag: heroTag,
+                                        child: slot.item.imageUrl.isNotEmpty
+                                            ? Image.network(
+                                                slot.item.imageUrl,
+                                                fit: BoxFit.cover,
+                                              )
+                                            : Container(color: kBgColor),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          slot.item.title,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 14,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Row(
+                                          children: [
+                                            Text(
+                                              'Episodio ${slot.episode} • $hh:$mm',
+                                              style: const TextStyle(
+                                                fontSize: 12,
+                                                color: Colors.white70,
+                                              ),
+                                            ),
+                                            if (isWatching) ...[
+                                              const SizedBox(width: 8),
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 6,
+                                                  vertical: 2,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: widget.accentColor,
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                ),
+                                                child: const Text(
+                                                  'Viendo',
+                                                  style: TextStyle(
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.bold,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      );
+                    }),
+                  ),
+      ),
+    );
+  }
+}
+
+class _ChatMessage {
+  final String text;
+  final bool isUser;
+  const _ChatMessage(this.text, this.isUser);
+}
+
+class AiAssistantPage extends StatefulWidget {
+  final String apiKey;
+  final Color accentColor;
+  final List<SavedAnimeEntry> library;
+
+  const AiAssistantPage({
+    super.key,
+    required this.apiKey,
+    required this.accentColor,
+    required this.library,
+  });
+
+  @override
+  State<AiAssistantPage> createState() => _AiAssistantPageState();
+}
+
+class _AiAssistantPageState extends State<AiAssistantPage> {
+  final TextEditingController _inputController = TextEditingController();
+  final List<_ChatMessage> _messages = [
+    const _ChatMessage(
+      '¡Hola! Soy tu guía de anime. Puedo recomendarte títulos según Mi Lista, '
+      'buscar un anime si lo describes o decirte en qué orden ver una saga.',
+      false,
+    ),
+  ];
+  bool _sending = false;
+
+  @override
+  void dispose() {
+    _inputController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send() async {
+    final text = _inputController.text.trim();
+    if (text.isEmpty || _sending) return;
+    if (widget.apiKey.trim().isEmpty) {
+      setState(() {
+        _messages.add(
+          const _ChatMessage(
+            'Primero añade tu clave gratuita de Gemini API en Ajustes → Asistente IA.',
+            false,
+          ),
+        );
+      });
+      return;
+    }
+
+    _inputController.clear();
+    setState(() {
+      _messages.add(_ChatMessage(text, true));
+      _sending = true;
+    });
+
+    try {
+      final reply = await GeminiAssistantService.ask(
+        apiKey: widget.apiKey.trim(),
+        prompt: text,
+        library: widget.library,
+      );
+      if (mounted) {
+        setState(() {
+          _messages.add(_ChatMessage(reply, false));
+          _sending = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _messages.add(_ChatMessage('No pude responder: $e', false));
+          _sending = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Row(
+          children: [
+            Icon(Icons.auto_awesome, color: widget.accentColor, size: 20),
+            const SizedBox(width: 8),
+            const Text(
+              'Guía IA',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ],
+        ),
+      ),
+      body: Column(
+        children: [
+          if (widget.apiKey.trim().isEmpty)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.fromLTRB(14, 6, 14, 0),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: kSurfaceColor,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: widget.accentColor.withAlpha(140)),
+              ),
+              child: const Text(
+                'Configura tu clave de Gemini API en Ajustes para activar el chat.',
+                style: TextStyle(fontSize: 12, color: Colors.white70),
+              ),
+            ),
+          Expanded(
+            child: ListView.builder(
+              padding: const EdgeInsets.all(14),
+              itemCount: _messages.length,
+              itemBuilder: (context, index) {
+                final msg = _messages[index];
+                return Align(
+                  alignment:
+                      msg.isUser ? Alignment.centerRight : Alignment.centerLeft,
+                  child: Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    constraints: BoxConstraints(
+                      maxWidth: MediaQuery.of(context).size.width * 0.82,
+                    ),
+                    decoration: BoxDecoration(
+                      color: msg.isUser ? widget.accentColor : kSurfaceColor,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Text(
+                      msg.text,
+                      style: const TextStyle(fontSize: 14, height: 1.4),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          if (_sending)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 8),
+              child: LinearProgressIndicator(minHeight: 2),
+            ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _inputController,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _send(),
+                      decoration: InputDecoration(
+                        hintText: 'Pregúntame qué anime ver...',
+                        filled: true,
+                        fillColor: kSurfaceColor,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 12,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(24),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filled(
+                    onPressed: _sending ? null : _send,
+                    icon: const Icon(Icons.send_rounded),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _FilterOption {
   final String label;
   final String? value;
@@ -1675,19 +2577,25 @@ class _FilterOption {
 }
 
 class ExplorePage extends StatefulWidget {
+  final List<CustomCollection> collections;
   final int gridColumns;
   final Color accentColor;
   final SavedAnimeEntry? Function(int id) getEntry;
   final Future<void> Function(SavedAnimeEntry entry) onUpsertEntry;
   final Future<void> Function(int id) onRemoveEntry;
+  final Future<void> Function(String colId, int animeId) onToggleCollection;
+  final Future<void> Function(String name) onCreateCollection;
 
   const ExplorePage({
     super.key,
+    required this.collections,
     required this.gridColumns,
     required this.accentColor,
     required this.getEntry,
     required this.onUpsertEntry,
     required this.onRemoveEntry,
+    required this.onToggleCollection,
+    required this.onCreateCollection,
   });
 
   @override
@@ -1755,9 +2663,7 @@ class _ExplorePageState extends State<ExplorePage> {
       if (mounted && covers.isNotEmpty) {
         setState(() => _categoryCovers = covers);
       }
-    } catch (_) {
-      // Si falla, las burbujas muestran ícono/color limpio.
-    }
+    } catch (_) {}
   }
 
   void _onScroll() {
@@ -1840,38 +2746,189 @@ class _ExplorePageState extends State<ExplorePage> {
     }
   }
 
+  Future<int?> _pickOption(
+    BuildContext context,
+    String title,
+    List<_FilterOption> options,
+    int currentIndex,
+  ) {
+    return showModalBottomSheet<int>(
+      context: context,
+      backgroundColor: kSurfaceColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
+              ...List.generate(options.length, (i) {
+                final selected = i == currentIndex;
+                return ListTile(
+                  title: Text(
+                    options[i].label,
+                    style: TextStyle(
+                      color: selected ? widget.accentColor : Colors.white,
+                      fontWeight:
+                          selected ? FontWeight.bold : FontWeight.normal,
+                    ),
+                  ),
+                  trailing: selected
+                      ? Icon(Icons.check, color: widget.accentColor)
+                      : null,
+                  onTap: () => Navigator.pop(ctx, i),
+                );
+              }),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _filterNavRow({
+    required String title,
+    required String value,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+        decoration: BoxDecoration(
+          color: kSurfaceLight,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+            Text(
+              value,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: widget.accentColor,
+              ),
+            ),
+            const SizedBox(width: 4),
+            const Icon(
+              Icons.chevron_right_rounded,
+              color: Colors.white54,
+              size: 20,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _openFiltersSheet() {
     int tmpSort = _sortIndex;
     int tmpFormat = _formatIndex;
     int tmpStatus = _statusIndex;
     int? tmpYear = _selectedYear;
-    final years = List<int>.generate(12, (i) => DateTime.now().year - i);
+    final currentYear = DateTime.now().year;
+    final yearOptions = <int?>[
+      currentYear - 3,
+      currentYear - 2,
+      null,
+      currentYear - 1,
+      currentYear,
+    ];
 
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: kSurfaceColor,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
       ),
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
+            final activeChips = <Widget>[
+              InputChip(
+                label: Text(_sorts[tmpSort].label),
+                backgroundColor: kSurfaceLight,
+                deleteIcon: const Icon(Icons.close, size: 15),
+                onDeleted: tmpSort == 0
+                    ? null
+                    : () => setSheetState(() => tmpSort = 0),
+              ),
+              if (tmpFormat != 0)
+                InputChip(
+                  label: Text(_formats[tmpFormat].label),
+                  backgroundColor: kSurfaceLight,
+                  deleteIcon: const Icon(Icons.close, size: 15),
+                  onDeleted: () => setSheetState(() => tmpFormat = 0),
+                ),
+              if (tmpStatus != 0)
+                InputChip(
+                  label: Text(_statuses[tmpStatus].label),
+                  backgroundColor: kSurfaceLight,
+                  deleteIcon: const Icon(Icons.close, size: 15),
+                  onDeleted: () => setSheetState(() => tmpStatus = 0),
+                ),
+              if (tmpYear != null)
+                InputChip(
+                  label: Text('$tmpYear'),
+                  backgroundColor: kSurfaceLight,
+                  deleteIcon: const Icon(Icons.close, size: 15),
+                  onDeleted: () => setSheetState(() => tmpYear = null),
+                ),
+            ];
+
             return SafeArea(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+                padding: const EdgeInsets.fromLTRB(18, 10, 18, 18),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        margin: const EdgeInsets.only(bottom: 14),
+                        decoration: BoxDecoration(
+                          color: Colors.white24,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                      ),
+                    ),
                     Row(
                       children: [
                         const Expanded(
                           child: Text(
-                            'Filtros avanzados',
+                            'Filtros',
                             style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
+                              fontSize: 22,
+                              fontWeight: FontWeight.w900,
                             ),
                           ),
                         ),
@@ -1884,99 +2941,123 @@ class _ExplorePageState extends State<ExplorePage> {
                               tmpYear = null;
                             });
                           },
-                          child: const Text('Limpiar'),
+                          child: Text(
+                            'Limpiar',
+                            style: TextStyle(
+                              color: widget.accentColor,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                         ),
                       ],
                     ),
                     const SizedBox(height: 10),
-                    const Text(
-                      'Ordenar por',
-                      style: TextStyle(fontWeight: FontWeight.w600),
+                    _filterNavRow(
+                      title: 'Ordenar por',
+                      value: _sorts[tmpSort].label,
+                      onTap: () async {
+                        final picked = await _pickOption(
+                          ctx,
+                          'Ordenar por',
+                          _sorts,
+                          tmpSort,
+                        );
+                        if (picked != null) {
+                          setSheetState(() => tmpSort = picked);
+                        }
+                      },
+                    ),
+                    _filterNavRow(
+                      title: 'Formato',
+                      value: _formats[tmpFormat].label,
+                      onTap: () async {
+                        final picked = await _pickOption(
+                          ctx,
+                          'Formato',
+                          _formats,
+                          tmpFormat,
+                        );
+                        if (picked != null) {
+                          setSheetState(() => tmpFormat = picked);
+                        }
+                      },
+                    ),
+                    _filterNavRow(
+                      title: 'Estado',
+                      value: _statuses[tmpStatus].label,
+                      onTap: () async {
+                        final picked = await _pickOption(
+                          ctx,
+                          'Estado',
+                          _statuses,
+                          tmpStatus,
+                        );
+                        if (picked != null) {
+                          setSheetState(() => tmpStatus = picked);
+                        }
+                      },
                     ),
                     const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: List.generate(_sorts.length, (i) {
-                        return ChoiceChip(
-                          label: Text(_sorts[i].label),
-                          selected: tmpSort == i,
-                          onSelected: (_) => setSheetState(() => tmpSort = i),
-                        );
-                      }),
-                    ),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Formato',
-                      style: TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: List.generate(_formats.length, (i) {
-                        return ChoiceChip(
-                          label: Text(_formats[i].label),
-                          selected: tmpFormat == i,
-                          onSelected: (_) => setSheetState(() => tmpFormat = i),
-                        );
-                      }),
-                    ),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Estado',
-                      style: TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: List.generate(_statuses.length, (i) {
-                        return ChoiceChip(
-                          label: Text(_statuses[i].label),
-                          selected: tmpStatus == i,
-                          onSelected: (_) => setSheetState(() => tmpStatus = i),
-                        );
-                      }),
-                    ),
-                    const SizedBox(height: 12),
                     const Text(
                       'Año',
-                      style: TextStyle(fontWeight: FontWeight.w600),
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 15,
+                      ),
                     ),
-                    const SizedBox(height: 6),
-                    SizedBox(
-                      height: 38,
-                      child: ListView(
-                        scrollDirection: Axis.horizontal,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: ChoiceChip(
-                              label: const Text('Cualquiera'),
-                              selected: tmpYear == null,
-                              onSelected: (_) =>
-                                  setSheetState(() => tmpYear = null),
-                            ),
-                          ),
-                          ...years.map(
-                            (y) => Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: ChoiceChip(
-                                label: Text(y.toString()),
-                                selected: tmpYear == y,
-                                onSelected: (_) =>
-                                    setSheetState(() => tmpYear = y),
+                    const SizedBox(height: 10),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: yearOptions.map((y) {
+                        final selected = tmpYear == y;
+                        return Expanded(
+                          child: GestureDetector(
+                            onTap: () => setSheetState(() => tmpYear = y),
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 180),
+                              margin: const EdgeInsets.symmetric(horizontal: 3),
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: selected
+                                    ? widget.accentColor
+                                    : kSurfaceLight,
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Text(
+                                y == null ? 'Todos' : '$y',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: selected
+                                      ? Colors.white
+                                      : Colors.white70,
+                                ),
                               ),
                             ),
                           ),
-                        ],
-                      ),
+                        );
+                      }).toList(),
                     ),
-                    const SizedBox(height: 18),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Activo ahora',
+                      style: TextStyle(fontSize: 12, color: Colors.white60),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(spacing: 8, runSpacing: 6, children: activeChips),
+                    const SizedBox(height: 20),
                     SizedBox(
                       width: double.infinity,
+                      height: 50,
                       child: FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: widget.accentColor,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(26),
+                          ),
+                        ),
                         onPressed: () {
                           Navigator.pop(ctx);
                           setState(() {
@@ -1987,7 +3068,13 @@ class _ExplorePageState extends State<ExplorePage> {
                           });
                           _fetchFirstPage();
                         },
-                        child: const Text('Aplicar filtros'),
+                        child: const Text(
+                          'Ver resultados',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
                       ),
                     ),
                   ],
@@ -2007,9 +3094,12 @@ class _ExplorePageState extends State<ExplorePage> {
           item: item,
           heroTag: heroTag,
           accentColor: widget.accentColor,
+          collections: widget.collections,
           getEntry: widget.getEntry,
           onUpsertEntry: widget.onUpsertEntry,
           onRemoveEntry: widget.onRemoveEntry,
+          onToggleCollection: widget.onToggleCollection,
+          onCreateCollection: widget.onCreateCollection,
         ),
       ),
     );
@@ -2026,7 +3116,6 @@ class _ExplorePageState extends State<ExplorePage> {
       ),
       body: Column(
         children: [
-          // Burbujas circulares de categorías con portada real del anime correspondiente
           SizedBox(
             height: 102,
             child: ListView.separated(
@@ -2119,7 +3208,6 @@ class _ExplorePageState extends State<ExplorePage> {
               },
             ),
           ),
-          // Barra de búsqueda debajo de las burbujas + botón de filtros avanzados
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 2, 14, 10),
             child: Row(
@@ -2263,35 +3351,108 @@ class _ExplorePageState extends State<ExplorePage> {
   }
 }
 
-class MyListPage extends StatelessWidget {
+class MyListPage extends StatefulWidget {
   final List<SavedAnimeEntry> library;
+  final List<CustomCollection> collections;
   final int gridColumns;
   final Color accentColor;
   final SavedAnimeEntry? Function(int id) getEntry;
   final Future<void> Function(SavedAnimeEntry entry) onUpsertEntry;
   final Future<void> Function(int id) onRemoveEntry;
+  final Future<void> Function(String name) onCreateCollection;
+  final Future<void> Function(String colId) onDeleteCollection;
+  final Future<void> Function(String colId, int animeId) onToggleCollection;
 
   const MyListPage({
     super.key,
     required this.library,
+    required this.collections,
     required this.gridColumns,
     required this.accentColor,
     required this.getEntry,
     required this.onUpsertEntry,
     required this.onRemoveEntry,
+    required this.onCreateCollection,
+    required this.onDeleteCollection,
+    required this.onToggleCollection,
   });
 
-  Widget _buildListGrid(
-    BuildContext context,
-    List<SavedAnimeEntry> entries,
-    String prefix,
-  ) {
-    if (entries.isEmpty) {
+  @override
+  State<MyListPage> createState() => _MyListPageState();
+}
+
+class _MyListPageState extends State<MyListPage> {
+  final TextEditingController _searchController = TextEditingController();
+  String _sortMode = 'recent'; // 'recent', 'rating', 'progress', 'title'
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  List<SavedAnimeEntry> _filterAndSort(List<SavedAnimeEntry> raw) {
+    final q = _searchController.text.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? List<SavedAnimeEntry>.from(raw)
+        : raw.where((e) => e.item.title.toLowerCase().contains(q)).toList();
+
+    switch (_sortMode) {
+      case 'rating':
+        filtered.sort((a, b) => b.userRating.compareTo(a.userRating));
+        break;
+      case 'progress':
+        filtered.sort((a, b) => b.watchedEpisodes.compareTo(a.watchedEpisodes));
+        break;
+      case 'title':
+        filtered.sort((a, b) => a.item.title.compareTo(b.item.title));
+        break;
+      default:
+        break;
+    }
+    return filtered;
+  }
+
+  Future<void> _showCreateCollectionDialog() async {
+    final ctrl = TextEditingController();
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Nueva colección'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: 'Ej: Obras maestras, Isekai top...',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              await widget.onCreateCollection(ctrl.text);
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('Crear'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+  }
+
+  Widget _buildGrid(List<SavedAnimeEntry> entries, String prefix) {
+    final processed = _filterAndSort(entries);
+    if (processed.isEmpty) {
       return const Center(
         child: Padding(
           padding: EdgeInsets.all(24),
           child: Text(
-            'Aún no tienes animes en esta categoría.',
+            'Aún no hay animes aquí.',
             textAlign: TextAlign.center,
             style: TextStyle(color: Colors.white60),
           ),
@@ -2300,21 +3461,21 @@ class MyListPage extends StatelessWidget {
     }
 
     return GridView.builder(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 108),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 108),
       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: gridColumns,
+        crossAxisCount: widget.gridColumns,
         childAspectRatio: 0.66,
         crossAxisSpacing: 10,
         mainAxisSpacing: 10,
       ),
-      itemCount: entries.length,
+      itemCount: processed.length,
       itemBuilder: (context, index) {
-        final entry = entries[index];
+        final entry = processed[index];
         final heroTag = 'list_${prefix}_${entry.item.id}_$index';
         return _AnimeCard(
           item: entry.item,
           heroTag: heroTag,
-          accentColor: accentColor,
+          accentColor: widget.accentColor,
           entry: entry,
           showEpisodeBadge: true,
           onTap: () {
@@ -2323,10 +3484,13 @@ class MyListPage extends StatelessWidget {
                 builder: (_) => AnimeDetailPage(
                   item: entry.item,
                   heroTag: heroTag,
-                  accentColor: accentColor,
-                  getEntry: getEntry,
-                  onUpsertEntry: onUpsertEntry,
-                  onRemoveEntry: onRemoveEntry,
+                  accentColor: widget.accentColor,
+                  collections: widget.collections,
+                  getEntry: widget.getEntry,
+                  onUpsertEntry: widget.onUpsertEntry,
+                  onRemoveEntry: widget.onRemoveEntry,
+                  onToggleCollection: widget.onToggleCollection,
+                  onCreateCollection: widget.onCreateCollection,
                 ),
               ),
             );
@@ -2336,38 +3500,238 @@ class MyListPage extends StatelessWidget {
     );
   }
 
+  Widget _buildCollectionsTab() {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 108),
+      children: [
+        OutlinedButton.icon(
+          onPressed: _showCreateCollectionDialog,
+          icon: const Icon(Icons.create_new_folder_outlined),
+          label: const Text('Crear colección personalizada'),
+        ),
+        const SizedBox(height: 12),
+        if (widget.collections.isEmpty)
+          const Padding(
+            padding: EdgeInsets.all(24),
+            child: Text(
+              'Crea carpetas como "Obras maestras" o "Isekai favoritos" y añade animes desde su ficha.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white60),
+            ),
+          )
+        else
+          ...widget.collections.map((col) {
+            final entries = widget.library
+                .where((e) => col.animeIds.contains(e.item.id))
+                .toList();
+            return Container(
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: kSurfaceColor,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.folder_rounded, color: widget.accentColor),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '${col.name} (${entries.length})',
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Eliminar colección',
+                        icon: const Icon(
+                          Icons.delete_outline,
+                          color: Colors.white54,
+                          size: 20,
+                        ),
+                        onPressed: () => widget.onDeleteCollection(col.id),
+                      ),
+                    ],
+                  ),
+                  if (entries.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 6),
+                      child: Text(
+                        'Vacía — agrégale animes desde su pantalla de detalle.',
+                        style: TextStyle(fontSize: 12, color: Colors.white54),
+                      ),
+                    )
+                  else
+                    SizedBox(
+                      height: 132,
+                      child: ListView.separated(
+                        padding: const EdgeInsets.only(top: 8),
+                        scrollDirection: Axis.horizontal,
+                        itemCount: entries.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 8),
+                        itemBuilder: (context, idx) {
+                          final entry = entries[idx];
+                          final tag = 'col_${col.id}_${entry.item.id}_$idx';
+                          return SizedBox(
+                            width: 86,
+                            child: _AnimeCard(
+                              item: entry.item,
+                              heroTag: tag,
+                              accentColor: widget.accentColor,
+                              entry: entry,
+                              showEpisodeBadge: true,
+                              onTap: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => AnimeDetailPage(
+                                      item: entry.item,
+                                      heroTag: tag,
+                                      accentColor: widget.accentColor,
+                                      collections: widget.collections,
+                                      getEntry: widget.getEntry,
+                                      onUpsertEntry: widget.onUpsertEntry,
+                                      onRemoveEntry: widget.onRemoveEntry,
+                                      onToggleCollection:
+                                          widget.onToggleCollection,
+                                      onCreateCollection:
+                                          widget.onCreateCollection,
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            );
+          }),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final watching =
-        library.where((e) => e.listStatus == 'watching').toList();
-    final plan = library.where((e) => e.listStatus == 'plan').toList();
+        widget.library.where((e) => e.listStatus == 'watching').toList();
+    final plan = widget.library.where((e) => e.listStatus == 'plan').toList();
     final completed =
-        library.where((e) => e.listStatus == 'completed').toList();
+        widget.library.where((e) => e.listStatus == 'completed').toList();
 
     return DefaultTabController(
-      length: 3,
+      length: 4,
       child: Scaffold(
         appBar: AppBar(
           title: const Text(
             'Mi Lista',
-            style: TextStyle(fontWeight: FontWeight.bold),
+            style: TextStyle(fontSize: 24, fontWeight: FontWeight.w900),
           ),
+          actions: [
+            PopupMenuButton<String>(
+              icon: const Icon(Icons.sort_rounded),
+              tooltip: 'Ordenar Mi Lista',
+              onSelected: (v) => setState(() => _sortMode = v),
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: 'recent',
+                  child: Text(
+                    'Recientes',
+                    style: TextStyle(
+                      color: _sortMode == 'recent' ? widget.accentColor : null,
+                    ),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'rating',
+                  child: Text(
+                    'Mi puntuación',
+                    style: TextStyle(
+                      color: _sortMode == 'rating' ? widget.accentColor : null,
+                    ),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'progress',
+                  child: Text(
+                    'Más episodios',
+                    style: TextStyle(
+                      color:
+                          _sortMode == 'progress' ? widget.accentColor : null,
+                    ),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'title',
+                  child: Text(
+                    'Título A-Z',
+                    style: TextStyle(
+                      color: _sortMode == 'title' ? widget.accentColor : null,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
           bottom: TabBar(
-            indicatorColor: accentColor,
-            labelColor: accentColor,
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
+            indicatorColor: widget.accentColor,
+            labelColor: widget.accentColor,
             unselectedLabelColor: Colors.white60,
             tabs: [
               Tab(text: 'Viendo (${watching.length})'),
               Tab(text: 'Pendiente (${plan.length})'),
-              Tab(text: 'Completado (${completed.length})'),
+              Tab(text: 'Listos (${completed.length})'),
+              Tab(text: 'Colecciones (${widget.collections.length})'),
             ],
           ),
         ),
-        body: TabBarView(
+        body: Column(
           children: [
-            _buildListGrid(context, watching, 'w'),
-            _buildListGrid(context, plan, 'p'),
-            _buildListGrid(context, completed, 'c'),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 2),
+              child: TextField(
+                controller: _searchController,
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  hintText: 'Filtrar en Mi Lista...',
+                  prefixIcon: Icon(Icons.search, color: widget.accentColor),
+                  suffixIcon: _searchController.text.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.close, size: 18),
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() {});
+                          },
+                        )
+                      : null,
+                  filled: true,
+                  fillColor: kSurfaceColor,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 0),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(22),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+              ),
+            ),
+            Expanded(
+              child: TabBarView(
+                children: [
+                  _buildGrid(watching, 'w'),
+                  _buildGrid(plan, 'p'),
+                  _buildGrid(completed, 'c'),
+                  _buildCollectionsTab(),
+                ],
+              ),
+            ),
           ],
         ),
       ),
@@ -2375,13 +3739,52 @@ class MyListPage extends StatelessWidget {
   }
 }
 
+class _RankRingPainter extends CustomPainter {
+  final double progress;
+  final Color activeColor;
+
+  _RankRingPainter({required this.progress, required this.activeColor});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = (size.width / 2) - 9;
+
+    final trackPaint = Paint()
+      ..color = const Color(0xFF282C3E)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 11;
+
+    final activePaint = Paint()
+      ..color = activeColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 11
+      ..strokeCap = StrokeCap.round;
+
+    canvas.drawCircle(center, radius, trackPaint);
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: radius),
+      -math.pi / 2,
+      2 * math.pi * progress.clamp(0.03, 1.0),
+      false,
+      activePaint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _RankRingPainter old) =>
+      old.progress != progress || old.activeColor != activeColor;
+}
+
 class SettingsPage extends StatelessWidget {
   final List<SavedAnimeEntry> library;
   final int gridColumns;
   final int accentIndex;
   final Color accentColor;
+  final String geminiApiKey;
   final Future<void> Function(int index) onAccentChanged;
   final Future<void> Function(int cols) onGridColumnsChanged;
+  final Future<void> Function(String key) onGeminiKeyChanged;
   final Future<void> Function() onClearLibrary;
   final String Function() onExportJson;
   final Future<int> Function(String rawJson) onImportJson;
@@ -2392,8 +3795,10 @@ class SettingsPage extends StatelessWidget {
     required this.gridColumns,
     required this.accentIndex,
     required this.accentColor,
+    required this.geminiApiKey,
     required this.onAccentChanged,
     required this.onGridColumnsChanged,
+    required this.onGeminiKeyChanged,
     required this.onClearLibrary,
     required this.onExportJson,
     required this.onImportJson,
@@ -2404,9 +3809,7 @@ class SettingsPage extends StatelessWidget {
     await Clipboard.setData(ClipboardData(text: jsonText));
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Respaldo JSON copiado al portapapeles.'),
-      ),
+      const SnackBar(content: Text('Respaldo JSON copiado al portapapeles.')),
     );
   }
 
@@ -2436,9 +3839,7 @@ class SettingsPage extends StatelessWidget {
                 if (ctx.mounted) Navigator.pop(ctx);
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('Se restauraron $count animes.'),
-                    ),
+                    SnackBar(content: Text('Se restauraron $count animes.')),
                   );
                 }
               } catch (_) {
@@ -2459,240 +3860,513 @@ class SettingsPage extends StatelessWidget {
     controller.dispose();
   }
 
+  Future<void> _showGeminiKeyDialog(BuildContext context) async {
+    final ctrl = TextEditingController(text: geminiApiKey);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Clave de Gemini API'),
+        content: TextField(
+          controller: ctrl,
+          obscureText: true,
+          decoration: const InputDecoration(
+            hintText: 'AIza...',
+            helperText: 'Se guarda solo en tu teléfono',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              await onGeminiKeyChanged(ctrl.text);
+              if (ctx.mounted) Navigator.pop(ctx);
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Clave de Gemini guardada.')),
+                );
+              }
+            },
+            child: const Text('Guardar'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+  }
+
+  Widget _statDotRow(Color dotColor, String label, int count) {
+    return Row(
+      children: [
+        Container(
+          width: 9,
+          height: 9,
+          decoration: BoxDecoration(shape: BoxShape.circle, color: dotColor),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            label,
+            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+          ),
+        ),
+        Text(
+          '$count',
+          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+        ),
+      ],
+    );
+  }
+
+  Widget _columnCard({
+    required int columns,
+    required String label,
+  }) {
+    final selected = gridColumns == columns;
+    final barColor = selected ? accentColor : const Color(0xFF3A4158);
+    return Expanded(
+      child: GestureDetector(
+        onTap: () => onGridColumnsChanged(columns),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          height: 118,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: kSurfaceColor,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: selected ? accentColor : Colors.white12,
+              width: selected ? 1.8 : 1.0,
+            ),
+          ),
+          child: Column(
+            children: [
+              Expanded(
+                child: Row(
+                  children: List.generate(
+                    columns,
+                    (_) => Expanded(
+                      child: Container(
+                        margin: const EdgeInsets.symmetric(horizontal: 3),
+                        decoration: BoxDecoration(
+                          color: barColor,
+                          borderRadius: BorderRadius.circular(7),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: selected ? FontWeight.bold : FontWeight.w500,
+                  color: selected ? Colors.white : Colors.white70,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final watching = library.where((e) => e.listStatus == 'watching').length;
     final plan = library.where((e) => e.listStatus == 'plan').length;
     final completed = library.where((e) => e.listStatus == 'completed').length;
-    final totalEps =
-        library.fold<int>(0, (sum, e) => sum + e.watchedEpisodes);
+    final totalEps = library.fold<int>(0, (sum, e) => sum + e.watchedEpisodes);
+    final rank = RankStatus.compute(totalEps);
 
     return Scaffold(
       appBar: AppBar(
         title: const Text(
           'Ajustes',
-          style: TextStyle(fontWeight: FontWeight.bold),
+          style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900),
         ),
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
         children: [
+          // Tarjeta principal con anillo de episodios + rango
           Container(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(18),
             decoration: BoxDecoration(
               color: kSurfaceColor,
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(22),
             ),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Tu resumen',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 12),
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
                   children: [
-                    _stat('Viendo', watching),
-                    _stat('Pendiente', plan),
-                    _stat('Listos', completed),
-                    _stat('Episodios', totalEps),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: kSurfaceColor,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Tema de acento',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: List.generate(kAccentOptions.length, (i) {
-                    final opt = kAccentOptions[i];
-                    final selected = i == accentIndex;
-                    return GestureDetector(
-                      onTap: () => onAccentChanged(i),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          AnimatedContainer(
-                            duration: const Duration(milliseconds: 220),
-                            width: 44,
-                            height: 44,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: opt.color,
-                              border: Border.all(
-                                color: selected
-                                    ? Colors.white
-                                    : Colors.transparent,
-                                width: 2.5,
+                    SizedBox(
+                      width: 124,
+                      height: 124,
+                      child: CustomPaint(
+                        painter: _RankRingPainter(
+                          progress: rank.progress,
+                          activeColor: accentColor,
+                        ),
+                        child: Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                '$totalEps',
+                                style: const TextStyle(
+                                  fontSize: 28,
+                                  fontWeight: FontWeight.w900,
+                                ),
                               ),
-                              boxShadow: selected
-                                  ? [
-                                      BoxShadow(
-                                        color: opt.color.withAlpha(150),
-                                        blurRadius: 12,
-                                        spreadRadius: 1,
-                                      ),
-                                    ]
-                                  : null,
-                            ),
-                            child: selected
-                                ? const Icon(
-                                    Icons.check,
-                                    color: Colors.white,
-                                    size: 22,
-                                  )
-                                : null,
+                              const Text(
+                                'episodios',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: Colors.white60,
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(height: 6),
-                          Text(
-                            opt.name,
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: selected
-                                  ? FontWeight.bold
-                                  : FontWeight.normal,
-                              color: selected ? opt.color : Colors.white70,
-                            ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 22),
+                    Expanded(
+                      child: Column(
+                        children: [
+                          _statDotRow(
+                            const Color(0xFFFF4D6D),
+                            'Viendo',
+                            watching,
+                          ),
+                          const SizedBox(height: 16),
+                          _statDotRow(
+                            const Color(0xFFFFB703),
+                            'Pendiente',
+                            plan,
+                          ),
+                          const SizedBox(height: 16),
+                          _statDotRow(
+                            const Color(0xFF10E88A),
+                            'Listos',
+                            completed,
                           ),
                         ],
                       ),
-                    );
-                  }),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: kSurfaceColor,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Columnas del catálogo',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 8),
-                SegmentedButton<int>(
-                  segments: const [
-                    ButtonSegment(value: 2, label: Text('2 columnas')),
-                    ButtonSegment(value: 3, label: Text('3 columnas')),
+                    ),
                   ],
-                  selected: {gridColumns},
-                  onSelectionChanged: (set) => onGridColumnsChanged(set.first),
+                ),
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: kSurfaceLight,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.workspace_premium_rounded,
+                        color: accentColor,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Rango: ${rank.current.name}',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        rank.next != null
+                            ? '${rank.remainingToNext} ep para ${rank.next!.name}'
+                            : '¡Rango máximo!',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: Colors.white70,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 16),
-          Container(
-            decoration: BoxDecoration(
-              color: kSurfaceColor,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: Column(
-              children: [
-                ListTile(
-                  leading: Icon(Icons.upload_outlined, color: accentColor),
-                  title: const Text('Exportar respaldo'),
-                  subtitle: const Text('Copia Mi Lista en JSON al portapapeles'),
-                  onTap: library.isEmpty
-                      ? null
-                      : () => _showExportDialog(context),
+          const SizedBox(height: 20),
+          const Text(
+            'Tema',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: List.generate(kAccentOptions.length, (i) {
+              final opt = kAccentOptions[i];
+              final selected = i == accentIndex;
+              return Expanded(
+                child: GestureDetector(
+                  onTap: () => onAccentChanged(i),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 220),
+                    margin: const EdgeInsets.symmetric(horizontal: 4),
+                    padding: const EdgeInsets.fromLTRB(8, 10, 8, 12),
+                    decoration: BoxDecoration(
+                      color: kSurfaceColor,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: selected ? opt.color : Colors.white10,
+                        width: selected ? 1.8 : 1.0,
+                      ),
+                    ),
+                    child: Column(
+                      children: [
+                        Container(
+                          height: 8,
+                          decoration: BoxDecoration(
+                            color: opt.color,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: List.generate(
+                            3,
+                            (_) => Expanded(
+                              child: Container(
+                                height: 22,
+                                margin:
+                                    const EdgeInsets.symmetric(horizontal: 1.5),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF2B3146),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Container(
+                          width: 18,
+                          height: 18,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: opt.color,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          opt.name,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight:
+                                selected ? FontWeight.bold : FontWeight.normal,
+                            color: selected ? opt.color : Colors.white70,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-                const Divider(height: 1, indent: 16, endIndent: 16),
-                ListTile(
-                  leading: Icon(Icons.download_outlined, color: accentColor),
-                  title: const Text('Importar respaldo'),
-                  subtitle: const Text('Restaura tu lista desde un JSON'),
+              );
+            }),
+          ),
+          const SizedBox(height: 20),
+          const Text(
+            'Vista del catálogo',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              _columnCard(columns: 2, label: '2 columnas'),
+              const SizedBox(width: 12),
+              _columnCard(columns: 3, label: '3 columnas'),
+            ],
+          ),
+          const SizedBox(height: 18),
+          Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(18),
+                  onTap:
+                      library.isEmpty ? null : () => _showExportDialog(context),
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: kSurfaceColor,
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                    child: Row(
+                      children: [
+                        CircleAvatar(
+                          radius: 19,
+                          backgroundColor: accentColor.withAlpha(45),
+                          child: Icon(
+                            Icons.arrow_upward_rounded,
+                            color: accentColor,
+                            size: 20,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Exportar',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 14,
+                                ),
+                              ),
+                              Text(
+                                'Copiar JSON',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: Colors.white60,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(18),
                   onTap: () => _showImportDialog(context),
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: kSurfaceColor,
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                    child: Row(
+                      children: [
+                        CircleAvatar(
+                          radius: 19,
+                          backgroundColor: accentColor.withAlpha(45),
+                          child: Icon(
+                            Icons.arrow_downward_rounded,
+                            color: accentColor,
+                            size: 20,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Importar',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 14,
+                                ),
+                              ),
+                              Text(
+                                'Desde JSON',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: Colors.white60,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           ListTile(
             tileColor: kSurfaceColor,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(16),
             ),
-            leading: Icon(Icons.delete_outline, color: accentColor),
-            title: const Text('Limpiar Mi Lista'),
-            subtitle: const Text('Elimina todos los animes guardados'),
-            onTap: library.isEmpty
-                ? null
-                : () async {
-                    final confirm = await showDialog<bool>(
-                      context: context,
-                      builder: (ctx) => AlertDialog(
-                        title: const Text('¿Limpiar Mi Lista?'),
-                        content: const Text(
-                          'Se borrarán todos los animes guardados, notas y progreso de capítulos.',
-                        ),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.pop(ctx, false),
-                            child: const Text('Cancelar'),
-                          ),
-                          FilledButton(
-                            onPressed: () => Navigator.pop(ctx, true),
-                            child: const Text('Borrar todo'),
-                          ),
-                        ],
-                      ),
-                    );
-                    if (confirm == true) {
-                      await onClearLibrary();
-                    }
-                  },
+            leading: Icon(Icons.auto_awesome, color: accentColor),
+            title: const Text('Asistente IA (Gemini)'),
+            subtitle: Text(
+              geminiApiKey.isEmpty
+                  ? 'Sin clave configurada'
+                  : 'Clave guardada en este dispositivo',
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => _showGeminiKeyDialog(context),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                side: BorderSide(color: accentColor.withAlpha(180)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(24),
+                ),
+                foregroundColor: accentColor,
+              ),
+              onPressed: library.isEmpty
+                  ? null
+                  : () async {
+                      final confirm = await showDialog<bool>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: const Text('¿Limpiar Mi Lista?'),
+                          content: const Text(
+                            'Se borrarán todos los animes guardados, notas, colecciones y progreso.',
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.pop(ctx, false),
+                              child: const Text('Cancelar'),
+                            ),
+                            FilledButton(
+                              onPressed: () => Navigator.pop(ctx, true),
+                              child: const Text('Borrar todo'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (confirm == true) {
+                        await onClearLibrary();
+                      }
+                    },
+              child: const Text(
+                'Limpiar Mi Lista',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
           const Center(
             child: Text(
-              'Mi Anime v4.0.0\nDatos obtenidos de AniList GraphQL',
-              textAlign: TextAlign.center,
+              'Mi Anime v5.0.0 • Datos de AniList',
               style: TextStyle(color: Colors.white54, fontSize: 12),
             ),
           ),
         ],
       ),
-    );
-  }
-
-  Widget _stat(String label, int value) {
-    return Column(
-      children: [
-        Text(
-          value.toString(),
-          style: TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.bold,
-            color: accentColor,
-          ),
-        ),
-        const SizedBox(height: 2),
-        Text(label, style: const TextStyle(fontSize: 11, color: Colors.white70)),
-      ],
     );
   }
 }
@@ -2838,18 +4512,24 @@ class AnimeDetailPage extends StatefulWidget {
   final AnimeItem item;
   final String heroTag;
   final Color accentColor;
+  final List<CustomCollection> collections;
   final SavedAnimeEntry? Function(int id) getEntry;
   final Future<void> Function(SavedAnimeEntry entry) onUpsertEntry;
   final Future<void> Function(int id) onRemoveEntry;
+  final Future<void> Function(String colId, int animeId) onToggleCollection;
+  final Future<void> Function(String name) onCreateCollection;
 
   const AnimeDetailPage({
     super.key,
     required this.item,
     required this.heroTag,
     required this.accentColor,
+    required this.collections,
     required this.getEntry,
     required this.onUpsertEntry,
     required this.onRemoveEntry,
+    required this.onToggleCollection,
+    required this.onCreateCollection,
   });
 
   @override
@@ -2864,6 +4544,8 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
   bool _isTranslating = false;
   String? _translationError;
 
+  String _studioName = '';
+  List<CharacterInfo> _characters = [];
   List<AnimeItem> _related = [];
   List<AnimeItem> _recommendations = [];
   bool _loadingExtras = true;
@@ -2897,6 +4579,8 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
       final result = await AniListService.fetchExtras(widget.item.id);
       if (mounted) {
         setState(() {
+          _studioName = result.studioName;
+          _characters = result.characters;
           _related = result.related;
           _recommendations = result.recommendations;
           _loadingExtras = false;
@@ -3025,6 +4709,74 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
     }
   }
 
+  Future<void> _openCollectionsPicker() async {
+    if (widget.getEntry(widget.item.id) == null) {
+      await widget.onUpsertEntry(
+        SavedAnimeEntry(
+          item: widget.item,
+          listStatus: 'plan',
+          watchedEpisodes: 0,
+        ),
+      );
+    }
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: kSurfaceColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Añadir a colección',
+                      style:
+                          TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 8),
+                    if (widget.collections.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 12),
+                        child: Text(
+                          'Primero crea una colección desde Mi Lista → Colecciones.',
+                          style: TextStyle(color: Colors.white60),
+                        ),
+                      )
+                    else
+                      ...widget.collections.map((col) {
+                        final has = col.animeIds.contains(widget.item.id);
+                        return CheckboxListTile(
+                          value: has,
+                          title: Text(col.name),
+                          activeColor: widget.accentColor,
+                          onChanged: (_) async {
+                            await widget.onToggleCollection(
+                              col.id,
+                              widget.item.id,
+                            );
+                            if (ctx.mounted) Navigator.pop(ctx);
+                            if (mounted) setState(() {});
+                          },
+                        );
+                      }),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   Widget _buildMiniRow(String title, List<AnimeItem> list, String prefix) {
     if (list.isEmpty) return const SizedBox.shrink();
     return Column(
@@ -3059,9 +4811,12 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                           item: other,
                           heroTag: tag,
                           accentColor: widget.accentColor,
+                          collections: widget.collections,
                           getEntry: widget.getEntry,
                           onUpsertEntry: widget.onUpsertEntry,
                           onRemoveEntry: widget.onRemoveEntry,
+                          onToggleCollection: widget.onToggleCollection,
+                          onCreateCollection: widget.onCreateCollection,
                         ),
                       ),
                     );
@@ -3175,6 +4930,13 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                               'Episodios: ${item.episodes ?? 'En curso / N/A'}',
                               style: const TextStyle(color: Colors.white70),
                             ),
+                            if (_studioName.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                'Estudio: $_studioName',
+                                style: const TextStyle(color: Colors.white70),
+                              ),
+                            ],
                             if (item.nextAiring != null) ...[
                               const SizedBox(height: 8),
                               Container(
@@ -3202,11 +4964,31 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                     ],
                   ),
                   const SizedBox(height: 18),
-                  const Text(
-                    'Guardar en Mi Lista',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Guardar en Mi Lista',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: _openCollectionsPicker,
+                        icon: Icon(
+                          Icons.folder_outlined,
+                          size: 18,
+                          color: widget.accentColor,
+                        ),
+                        label: Text(
+                          'Colección',
+                          style: TextStyle(color: widget.accentColor),
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -3440,6 +5222,75 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                       ),
                     )
                   else ...[
+                    if (_characters.isNotEmpty) ...[
+                      const SizedBox(height: 22),
+                      const Text(
+                        'Personajes y voces',
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        height: 158,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: _characters.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(width: 10),
+                          itemBuilder: (_, i) {
+                            final c = _characters[i];
+                            return SizedBox(
+                              width: 96,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(12),
+                                    child: SizedBox(
+                                      width: 96,
+                                      height: 112,
+                                      child: c.imageUrl.isNotEmpty
+                                          ? Image.network(
+                                              c.imageUrl,
+                                              fit: BoxFit.cover,
+                                            )
+                                          : Container(
+                                              color: kSurfaceColor,
+                                              child: const Icon(
+                                                Icons.person_outline,
+                                              ),
+                                            ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    c.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  if (c.voiceActorName.isNotEmpty)
+                                    Text(
+                                      c.voiceActorName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 10,
+                                        color: Colors.white60,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
                     _buildMiniRow('Relacionados', _related, 'rel'),
                     _buildMiniRow('Te puede gustar', _recommendations, 'rec'),
                   ],
