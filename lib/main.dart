@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -14,13 +15,55 @@ void main() {
 
 const Color kBgColor = Color(0xFF0F111A);
 const Color kSurfaceColor = Color(0xFF1A1D2B);
-const Color kAccentColor = Color(0xFFFF4D6D);
 
-class MiAnimeApp extends StatelessWidget {
+class AccentOption {
+  final String name;
+  final Color color;
+  const AccentOption(this.name, this.color);
+}
+
+const List<AccentOption> kAccentOptions = [
+  AccentOption('Coral', Color(0xFFFF4D6D)),
+  AccentOption('Violeta', Color(0xFF9B5DE5)),
+  AccentOption('Cian', Color(0xFF00D4FF)),
+  AccentOption('Verde', Color(0xFF10E88A)),
+];
+
+class MiAnimeApp extends StatefulWidget {
   const MiAnimeApp({super.key});
 
   @override
+  State<MiAnimeApp> createState() => _MiAnimeAppState();
+}
+
+class _MiAnimeAppState extends State<MiAnimeApp> {
+  static const _accentKey = 'accent_index_v3';
+  int _accentIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAccent();
+  }
+
+  Future<void> _loadAccent() async {
+    final prefs = await SharedPreferences.getInstance();
+    final idx = prefs.getInt(_accentKey);
+    if (idx != null && idx >= 0 && idx < kAccentOptions.length && mounted) {
+      setState(() => _accentIndex = idx);
+    }
+  }
+
+  Future<void> _setAccent(int index) async {
+    setState(() => _accentIndex = index);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_accentKey, index);
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final accent = kAccentOptions[_accentIndex].color;
+
     return MaterialApp(
       title: 'Mi Anime',
       debugShowCheckedModeBanner: false,
@@ -29,7 +72,7 @@ class MiAnimeApp extends StatelessWidget {
         useMaterial3: true,
         scaffoldBackgroundColor: kBgColor,
         colorScheme: ColorScheme.fromSeed(
-          seedColor: kAccentColor,
+          seedColor: accent,
           brightness: Brightness.dark,
           surface: kSurfaceColor,
         ),
@@ -38,9 +81,45 @@ class MiAnimeApp extends StatelessWidget {
           elevation: 0,
         ),
       ),
-      home: const MainShell(),
+      home: MainShell(
+        accentIndex: _accentIndex,
+        accentColor: accent,
+        onAccentChanged: _setAccent,
+      ),
     );
   }
+}
+
+class NextAiringInfo {
+  final int episode;
+  final int airingAtUnix;
+
+  const NextAiringInfo({
+    required this.episode,
+    required this.airingAtUnix,
+  });
+
+  String formatCountdown() {
+    final nowUnix = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final diff = airingAtUnix - nowUnix;
+    if (diff <= 0) return 'Ep. $episode disponible pronto';
+    final days = diff ~/ 86400;
+    final hours = (diff % 86400) ~/ 3600;
+    final mins = (diff % 3600) ~/ 60;
+    if (days > 0) return 'Ep. $episode en ${days}d ${hours}h';
+    if (hours > 0) return 'Ep. $episode en ${hours}h ${mins}m';
+    return 'Ep. $episode en menos de 1h';
+  }
+
+  Map<String, dynamic> toMap() => {
+        'episode': episode,
+        'airing_at': airingAtUnix,
+      };
+
+  factory NextAiringInfo.fromMap(Map<String, dynamic> map) => NextAiringInfo(
+        episode: (map['episode'] as num?)?.toInt() ?? 0,
+        airingAtUnix: (map['airing_at'] as num?)?.toInt() ?? 0,
+      );
 }
 
 class AnimeItem {
@@ -54,6 +133,7 @@ class AnimeItem {
   final int? episodes;
   final List<String> genres;
   final String? trailerUrl;
+  final NextAiringInfo? nextAiring;
 
   AnimeItem({
     required this.id,
@@ -66,6 +146,7 @@ class AnimeItem {
     required this.episodes,
     required this.genres,
     required this.trailerUrl,
+    this.nextAiring,
   });
 
   static const Map<String, String> _genreTranslations = {
@@ -147,6 +228,17 @@ class AnimeItem {
       trailerUrl = 'https://www.youtube.com/watch?v=${trailer['id']}';
     }
 
+    NextAiringInfo? nextAiring;
+    final airingJson = json['nextAiringEpisode'] as Map<String, dynamic>?;
+    if (airingJson != null &&
+        airingJson['episode'] != null &&
+        airingJson['airingAt'] != null) {
+      nextAiring = NextAiringInfo(
+        episode: (airingJson['episode'] as num).toInt(),
+        airingAtUnix: (airingJson['airingAt'] as num).toInt(),
+      );
+    }
+
     return AnimeItem(
       id: (json['id'] as num?)?.toInt() ?? 0,
       title: title,
@@ -158,6 +250,7 @@ class AnimeItem {
       episodes: (json['episodes'] as num?)?.toInt(),
       genres: genreNames,
       trailerUrl: trailerUrl,
+      nextAiring: nextAiring,
     );
   }
 
@@ -172,6 +265,7 @@ class AnimeItem {
         'episodes': episodes,
         'genres': genres,
         'trailer_url': trailerUrl,
+        'next_airing': nextAiring?.toMap(),
       };
 
   factory AnimeItem.fromMap(Map<String, dynamic> map) => AnimeItem(
@@ -187,6 +281,11 @@ class AnimeItem {
             .map((e) => e.toString())
             .toList(),
         trailerUrl: map['trailer_url'] as String?,
+        nextAiring: map['next_airing'] is Map<String, dynamic>
+            ? NextAiringInfo.fromMap(
+                map['next_airing'] as Map<String, dynamic>,
+              )
+            : null,
       );
 }
 
@@ -200,17 +299,6 @@ class SavedAnimeEntry {
     required this.listStatus,
     required this.watchedEpisodes,
   });
-
-  SavedAnimeEntry copyWith({
-    String? listStatus,
-    int? watchedEpisodes,
-  }) {
-    return SavedAnimeEntry(
-      item: item,
-      listStatus: listStatus ?? this.listStatus,
-      watchedEpisodes: watchedEpisodes ?? this.watchedEpisodes,
-    );
-  }
 
   Map<String, dynamic> toMap() => {
         'item': item.toMap(),
@@ -227,14 +315,25 @@ class SavedAnimeEntry {
   }
 }
 
+class AniListPageResult {
+  final List<AnimeItem> items;
+  final bool hasNextPage;
+  AniListPageResult({required this.items, required this.hasNextPage});
+}
+
+class AnimeExtrasResult {
+  final List<AnimeItem> related;
+  final List<AnimeItem> recommendations;
+  AnimeExtrasResult({required this.related, required this.recommendations});
+}
+
 class AniListService {
   static const String _endpoint = 'https://graphql.anilist.co';
-  static const String _query = '''
+
+  static const String _listQuery = '''
     query (\$page: Int, \$perPage: Int, \$search: String, \$genre: String, \$status: MediaStatus, \$sort: [MediaSort]) {
       Page(page: \$page, perPage: \$perPage) {
-        pageInfo {
-          hasNextPage
-        }
+        pageInfo { hasNextPage }
         media(type: ANIME, isAdult: false, search: \$search, genre: \$genre, status: \$status, sort: \$sort) {
           id
           title { romaji english }
@@ -246,10 +345,80 @@ class AniListService {
           episodes
           genres
           trailer { id site }
+          nextAiringEpisode { episode airingAt }
         }
       }
     }
   ''';
+
+  static const String _extrasQuery = '''
+    query (\$id: Int) {
+      Media(id: \$id, type: ANIME) {
+        relations {
+          edges {
+            node {
+              id
+              type
+              isAdult
+              title { romaji english }
+              coverImage { large extraLarge }
+              bannerImage
+              averageScore
+              description(asHtml: false)
+              status
+              episodes
+              genres
+              trailer { id site }
+              nextAiringEpisode { episode airingAt }
+            }
+          }
+        }
+        recommendations(sort: RATING_DESC, perPage: 12) {
+          nodes {
+            mediaRecommendation {
+              id
+              type
+              isAdult
+              title { romaji english }
+              coverImage { large extraLarge }
+              bannerImage
+              averageScore
+              description(asHtml: false)
+              status
+              episodes
+              genres
+              trailer { id site }
+              nextAiringEpisode { episode airingAt }
+            }
+          }
+        }
+      }
+    }
+  ''';
+
+  static Future<Map<String, dynamic>> _post(
+    String query,
+    Map<String, dynamic> variables,
+  ) async {
+    final response = await http
+        .post(
+          Uri.parse(_endpoint),
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+          },
+          body: jsonEncode({
+            'query': query,
+            'variables': variables,
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
+
+    if (response.statusCode != 200) {
+      throw Exception('HTTP ${response.statusCode}');
+    }
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
 
   static Future<AniListPageResult> fetchAnime({
     required int page,
@@ -274,25 +443,7 @@ class AniListService {
       variables['status'] = status;
     }
 
-    final response = await http
-        .post(
-          Uri.parse(_endpoint),
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-          },
-          body: jsonEncode({
-            'query': _query,
-            'variables': variables,
-          }),
-        )
-        .timeout(const Duration(seconds: 15));
-
-    if (response.statusCode != 200) {
-      throw Exception('HTTP ${response.statusCode}');
-    }
-
-    final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+    final decoded = await _post(_listQuery, variables);
     final pageJson = decoded['data']?['Page'] as Map<String, dynamic>?;
     final hasNextPage =
         (pageJson?['pageInfo']?['hasNextPage'] as bool?) ?? false;
@@ -304,16 +455,116 @@ class AniListService {
 
     return AniListPageResult(items: items, hasNextPage: hasNextPage);
   }
+
+  static Future<AnimeExtrasResult> fetchExtras(int animeId) async {
+    final decoded = await _post(_extrasQuery, {'id': animeId});
+    final media = decoded['data']?['Media'] as Map<String, dynamic>?;
+
+    final related = <AnimeItem>[];
+    final seenRel = <int>{};
+    final edges = (media?['relations']?['edges'] as List<dynamic>?) ?? [];
+    for (final rawEdge in edges) {
+      final node =
+          (rawEdge as Map<String, dynamic>)['node'] as Map<String, dynamic>?;
+      if (node == null) continue;
+      if (node['type'] != 'ANIME' || node['isAdult'] == true) continue;
+      final item = AnimeItem.fromAniList(node);
+      if (item.id != 0 && seenRel.add(item.id)) {
+        related.add(item);
+      }
+      if (related.length >= 12) break;
+    }
+
+    final recs = <AnimeItem>[];
+    final seenRec = <int>{};
+    final nodes = (media?['recommendations']?['nodes'] as List<dynamic>?) ?? [];
+    for (final rawNode in nodes) {
+      final rec = (rawNode as Map<String, dynamic>)['mediaRecommendation']
+          as Map<String, dynamic>?;
+      if (rec == null) continue;
+      if (rec['type'] != 'ANIME' || rec['isAdult'] == true) continue;
+      final item = AnimeItem.fromAniList(rec);
+      if (item.id != 0 && seenRec.add(item.id)) {
+        recs.add(item);
+      }
+      if (recs.length >= 12) break;
+    }
+
+    return AnimeExtrasResult(related: related, recommendations: recs);
+  }
 }
 
-class AniListPageResult {
-  final List<AnimeItem> items;
-  final bool hasNextPage;
-  AniListPageResult({required this.items, required this.hasNextPage});
+class TranslationService {
+  static const String _cacheKey = 'tx_cache_v3';
+
+  static Future<String?> getCached(int animeId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_cacheKey);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      return map[animeId.toString()] as String?;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<String> translateToSpanish(int animeId, String text) async {
+    final cached = await getCached(animeId);
+    if (cached != null && cached.isNotEmpty) return cached;
+
+    final uri = Uri.https('translate.googleapis.com', '/translate_a/single', {
+      'client': 'gtx',
+      'sl': 'en',
+      'tl': 'es',
+      'dt': 't',
+      'q': text,
+    });
+
+    final response = await http.get(uri).timeout(const Duration(seconds: 15));
+    if (response.statusCode != 200) {
+      throw Exception('Error traduciendo (${response.statusCode})');
+    }
+
+    final decoded = jsonDecode(response.body) as List<dynamic>;
+    final segments = decoded.isNotEmpty ? decoded[0] as List<dynamic> : [];
+    final buffer = StringBuffer();
+    for (final seg in segments) {
+      if (seg is List && seg.isNotEmpty && seg[0] != null) {
+        buffer.write(seg[0].toString());
+      }
+    }
+    final translated = buffer.toString().trim();
+    if (translated.isEmpty) {
+      throw Exception('Respuesta de traducción vacía');
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+    Map<String, dynamic> cache = {};
+    final raw = prefs.getString(_cacheKey);
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        cache = jsonDecode(raw) as Map<String, dynamic>;
+      } catch (_) {}
+    }
+    cache[animeId.toString()] = translated;
+    await prefs.setString(_cacheKey, jsonEncode(cache));
+
+    return translated;
+  }
 }
 
 class MainShell extends StatefulWidget {
-  const MainShell({super.key});
+  final int accentIndex;
+  final Color accentColor;
+  final Future<void> Function(int index) onAccentChanged;
+
+  const MainShell({
+    super.key,
+    required this.accentIndex,
+    required this.accentColor,
+    required this.onAccentChanged,
+  });
 
   @override
   State<MainShell> createState() => _MainShellState();
@@ -321,11 +572,11 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   static const _libraryKey = 'library_v2';
-  static const _oldFavKey = 'favorites_v2';
   static const _gridColsKey = 'grid_cols_v2';
 
   int _selectedIndex = 0; // 0: Inicio, 1: Explorar, 2: Mi Lista, 3: Ajustes
   int _gridColumns = 2;
+  bool _menuOpen = false;
   List<SavedAnimeEntry> _library = [];
 
   @override
@@ -349,24 +600,6 @@ class _MainShellState extends State<MainShell> {
             .map((e) => SavedAnimeEntry.fromMap(e as Map<String, dynamic>))
             .toList();
       } catch (_) {}
-    } else {
-      // Migrar favoritos de la versión anterior si existen
-      final oldRaw = prefs.getString(_oldFavKey);
-      if (oldRaw != null && oldRaw.isNotEmpty) {
-        try {
-          final decoded = jsonDecode(oldRaw) as List<dynamic>;
-          _library = decoded
-              .map(
-                (e) => SavedAnimeEntry(
-                  item: AnimeItem.fromMap(e as Map<String, dynamic>),
-                  listStatus: 'plan',
-                  watchedEpisodes: 0,
-                ),
-              )
-              .toList();
-          await _saveLibrary();
-        } catch (_) {}
-      }
     }
 
     if (mounted) setState(() {});
@@ -417,6 +650,8 @@ class _MainShellState extends State<MainShell> {
 
   @override
   Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.of(context).padding.bottom;
+
     return Scaffold(
       body: Stack(
         children: [
@@ -425,12 +660,14 @@ class _MainShellState extends State<MainShell> {
             children: [
               HomePage(
                 gridColumns: _gridColumns,
+                accentColor: widget.accentColor,
                 getEntry: _getEntry,
                 onUpsertEntry: _upsertEntry,
                 onRemoveEntry: _removeEntry,
               ),
               ExplorePage(
                 gridColumns: _gridColumns,
+                accentColor: widget.accentColor,
                 getEntry: _getEntry,
                 onUpsertEntry: _upsertEntry,
                 onRemoveEntry: _removeEntry,
@@ -438,6 +675,7 @@ class _MainShellState extends State<MainShell> {
               MyListPage(
                 library: _library,
                 gridColumns: _gridColumns,
+                accentColor: widget.accentColor,
                 getEntry: _getEntry,
                 onUpsertEntry: _upsertEntry,
                 onRemoveEntry: _removeEntry,
@@ -445,22 +683,47 @@ class _MainShellState extends State<MainShell> {
               SettingsPage(
                 library: _library,
                 gridColumns: _gridColumns,
+                accentIndex: widget.accentIndex,
+                accentColor: widget.accentColor,
+                onAccentChanged: widget.onAccentChanged,
                 onGridColumnsChanged: _setGridColumns,
                 onClearLibrary: _clearLibrary,
               ),
             ],
           ),
+          // Fondo atenuado y difuminado mientras el abanico está abierto
+          IgnorePointer(
+            ignoring: !_menuOpen,
+            child: AnimatedOpacity(
+              opacity: _menuOpen ? 1.0 : 0.0,
+              duration: const Duration(milliseconds: 220),
+              child: GestureDetector(
+                onTap: () => setState(() => _menuOpen = false),
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 4, sigmaY: 4),
+                  child: Container(
+                    color: const Color.fromARGB(135, 8, 10, 16),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          // Menú radial en abanico
           Positioned(
             left: 0,
             right: 0,
-            bottom: MediaQuery.of(context).padding.bottom + 14,
-            child: Center(
-              child: ExpandingPillDock(
-                selectedIndex: _selectedIndex,
-                onSelect: (index) {
-                  setState(() => _selectedIndex = index);
-                },
-              ),
+            bottom: bottomInset + 14,
+            child: FanRadialMenu(
+              isOpen: _menuOpen,
+              selectedIndex: _selectedIndex,
+              accentColor: widget.accentColor,
+              onOpenChanged: (open) => setState(() => _menuOpen = open),
+              onSelect: (idx) {
+                setState(() {
+                  _selectedIndex = idx;
+                  _menuOpen = false;
+                });
+              },
             ),
           ),
         ],
@@ -469,183 +732,259 @@ class _MainShellState extends State<MainShell> {
   }
 }
 
-class ExpandingPillDock extends StatefulWidget {
+class _FanItemData {
+  final IconData icon;
+  final IconData activeIcon;
+  final String label;
+  final double angleDeg;
+  final int index;
+
+  const _FanItemData({
+    required this.icon,
+    required this.activeIcon,
+    required this.label,
+    required this.angleDeg,
+    required this.index,
+  });
+}
+
+class FanRadialMenu extends StatefulWidget {
+  final bool isOpen;
   final int selectedIndex;
+  final Color accentColor;
+  final ValueChanged<bool> onOpenChanged;
   final ValueChanged<int> onSelect;
 
-  const ExpandingPillDock({
+  const FanRadialMenu({
     super.key,
+    required this.isOpen,
     required this.selectedIndex,
+    required this.accentColor,
+    required this.onOpenChanged,
     required this.onSelect,
   });
 
   @override
-  State<ExpandingPillDock> createState() => _ExpandingPillDockState();
+  State<FanRadialMenu> createState() => _FanRadialMenuState();
 }
 
-class _ExpandingPillDockState extends State<ExpandingPillDock> {
-  bool _expanded = false;
+class _FanRadialMenuState extends State<FanRadialMenu>
+    with SingleTickerProviderStateMixin {
+  static const List<_FanItemData> _items = [
+    _FanItemData(
+      icon: Icons.home_outlined,
+      activeIcon: Icons.home_rounded,
+      label: 'Inicio',
+      angleDeg: 162,
+      index: 0,
+    ),
+    _FanItemData(
+      icon: Icons.explore_outlined,
+      activeIcon: Icons.explore,
+      label: 'Explorar',
+      angleDeg: 116,
+      index: 1,
+    ),
+    _FanItemData(
+      icon: Icons.bookmark_outline,
+      activeIcon: Icons.bookmark,
+      label: 'Mi Lista',
+      angleDeg: 64,
+      index: 2,
+    ),
+    _FanItemData(
+      icon: Icons.settings_outlined,
+      activeIcon: Icons.settings,
+      label: 'Ajustes',
+      angleDeg: 18,
+      index: 3,
+    ),
+  ];
+
+  late final AnimationController _controller;
   Timer? _autoHideTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 420),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant FanRadialMenu oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isOpen != oldWidget.isOpen) {
+      if (widget.isOpen) {
+        _controller.forward(from: _controller.value);
+        _restartTimer();
+      } else {
+        _autoHideTimer?.cancel();
+        _controller.reverse();
+      }
+    }
+  }
 
   @override
   void dispose() {
     _autoHideTimer?.cancel();
+    _controller.dispose();
     super.dispose();
   }
 
   void _restartTimer() {
     _autoHideTimer?.cancel();
     _autoHideTimer = Timer(const Duration(seconds: 5), () {
-      if (mounted && _expanded) {
-        setState(() => _expanded = false);
+      if (mounted && widget.isOpen) {
+        widget.onOpenChanged(false);
       }
     });
   }
 
   void _toggle() {
-    setState(() => _expanded = !_expanded);
-    if (_expanded) {
-      _restartTimer();
-    } else {
-      _autoHideTimer?.cancel();
-    }
-  }
-
-  void _handleSelect(int index) {
-    widget.onSelect(index);
-    _autoHideTimer?.cancel();
-    setState(() => _expanded = false);
-  }
-
-  Widget _dockItem({
-    required IconData icon,
-    required IconData activeIcon,
-    required String label,
-    required int index,
-  }) {
-    final selected = widget.selectedIndex == index;
-    return Expanded(
-      child: InkWell(
-        borderRadius: BorderRadius.circular(20),
-        onTap: () => _handleSelect(index),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                selected ? activeIcon : icon,
-                size: 20,
-                color: selected ? kAccentColor : Colors.white70,
-              ),
-              const SizedBox(height: 2),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 10,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                  color: selected ? kAccentColor : Colors.white70,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+    widget.onOpenChanged(!widget.isOpen);
   }
 
   @override
   Widget build(BuildContext context) {
-    final maxWidth = (MediaQuery.of(context).size.width - 28).clamp(280.0, 360.0);
+    const double radius = 114;
+    const double boxHeight = 188;
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(32),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOutCubic,
-          width: _expanded ? maxWidth : 54,
-          height: 58,
-          padding: EdgeInsets.symmetric(horizontal: _expanded ? 8 : 3),
-          decoration: BoxDecoration(
-            color: Color.fromARGB(_expanded ? 205 : 175, 22, 25, 38),
-            borderRadius: BorderRadius.circular(32),
-            border: Border.all(
-              color: const Color.fromARGB(65, 255, 255, 255),
-              width: 1,
-            ),
-            boxShadow: const [
-              BoxShadow(
-                color: Color.fromARGB(120, 0, 0, 0),
-                blurRadius: 18,
-                offset: Offset(0, 6),
-              ),
-            ],
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
+    return SizedBox(
+      height: boxHeight,
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, _) {
+          return Stack(
+            alignment: Alignment.bottomCenter,
+            clipBehavior: Clip.none,
             children: [
-              if (_expanded) ...[
-                _dockItem(
-                  icon: Icons.home_outlined,
-                  activeIcon: Icons.home_rounded,
-                  label: 'Inicio',
-                  index: 0,
-                ),
-                _dockItem(
-                  icon: Icons.explore_outlined,
-                  activeIcon: Icons.explore,
-                  label: 'Explorar',
-                  index: 1,
-                ),
-              ],
-              GestureDetector(
-                onTap: _toggle,
-                child: Container(
-                  width: 46,
-                  height: 46,
-                  decoration: const BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: kAccentColor,
-                    boxShadow: [
-                      BoxShadow(
-                        color: Color.fromARGB(110, 255, 77, 109),
-                        blurRadius: 14,
-                        spreadRadius: 1,
+              // Los 4 botones radiales del abanico
+              for (int i = 0; i < _items.length; i++)
+                _buildRadialButton(_items[i], i, radius),
+              // Botón central fijo
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: GestureDetector(
+                  onTap: _toggle,
+                  child: Container(
+                    width: 52,
+                    height: 52,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: widget.accentColor,
+                      boxShadow: [
+                        BoxShadow(
+                          color: widget.accentColor.withAlpha(140),
+                          blurRadius: 18,
+                          spreadRadius: 2,
+                        ),
+                      ],
+                    ),
+                    child: Transform.rotate(
+                      angle: _controller.value * (math.pi / 4),
+                      child: const Icon(
+                        Icons.grid_view_rounded,
+                        color: Colors.white,
+                        size: 24,
                       ),
-                    ],
-                  ),
-                  child: AnimatedRotation(
-                    turns: _expanded ? 0.125 : 0.0,
-                    duration: const Duration(milliseconds: 260),
-                    curve: Curves.easeOutCubic,
-                    child: const Icon(
-                      Icons.grid_view_rounded,
-                      color: Colors.white,
-                      size: 22,
                     ),
                   ),
                 ),
               ),
-              if (_expanded) ...[
-                _dockItem(
-                  icon: Icons.bookmark_outline,
-                  activeIcon: Icons.bookmark,
-                  label: 'Mi Lista',
-                  index: 2,
-                ),
-                _dockItem(
-                  icon: Icons.settings_outlined,
-                  activeIcon: Icons.settings,
-                  label: 'Ajustes',
-                  index: 3,
-                ),
-              ],
             ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildRadialButton(_FanItemData data, int order, double radius) {
+    // Entrada escalonada para que el abanico se abra de forma muy vistosa
+    final start = order * 0.09;
+    final end = (start + 0.72).clamp(0.0, 1.0);
+    final curved = CurvedAnimation(
+      parent: _controller,
+      curve: Interval(start, end, curve: Curves.easeOutBack),
+      reverseCurve: Interval(0.0, 0.85, curve: Curves.easeInCubic),
+    );
+
+    final progress = curved.value;
+    final rad = data.angleDeg * (math.pi / 180.0);
+    final dx = math.cos(rad) * radius * progress;
+    final dy = math.sin(rad) * radius * progress;
+    final opacity = progress.clamp(0.0, 1.0);
+    final selected = widget.selectedIndex == data.index;
+
+    return Positioned(
+      bottom: 4 + dy,
+      child: Transform.translate(
+        offset: Offset(dx, 0),
+        child: Transform.scale(
+          scale: (0.35 + 0.65 * progress).clamp(0.0, 1.2),
+          child: Opacity(
+            opacity: opacity,
+            child: IgnorePointer(
+              ignoring: !widget.isOpen,
+              child: GestureDetector(
+                onTap: () => widget.onSelect(data.index),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 50,
+                      height: 50,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: selected
+                            ? widget.accentColor.withAlpha(235)
+                            : const Color.fromARGB(215, 28, 32, 48),
+                        border: Border.all(
+                          color: selected
+                              ? Colors.white.withAlpha(180)
+                              : Colors.white.withAlpha(75),
+                          width: 1.2,
+                        ),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color.fromARGB(130, 0, 0, 0),
+                            blurRadius: 12,
+                            offset: Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Icon(
+                        selected ? data.activeIcon : data.icon,
+                        color: Colors.white,
+                        size: 22,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color.fromARGB(190, 12, 14, 22),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        data.label,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight:
+                              selected ? FontWeight.bold : FontWeight.w500,
+                          color: selected ? Colors.white : Colors.white70,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
         ),
       ),
@@ -655,6 +994,7 @@ class _ExpandingPillDockState extends State<ExpandingPillDock> {
 
 class HomePage extends StatefulWidget {
   final int gridColumns;
+  final Color accentColor;
   final SavedAnimeEntry? Function(int id) getEntry;
   final Future<void> Function(SavedAnimeEntry entry) onUpsertEntry;
   final Future<void> Function(int id) onRemoveEntry;
@@ -662,6 +1002,7 @@ class HomePage extends StatefulWidget {
   const HomePage({
     super.key,
     required this.gridColumns,
+    required this.accentColor,
     required this.getEntry,
     required this.onUpsertEntry,
     required this.onRemoveEntry,
@@ -714,7 +1055,6 @@ class _HomePageState extends State<HomePage> {
       _errorMessage = null;
       _page = 1;
     });
-
     try {
       final result = await AniListService.fetchAnime(
         page: 1,
@@ -763,11 +1103,13 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  void _openDetail(AnimeItem item) {
+  void _openDetail(AnimeItem item, String heroTag) {
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => AnimeDetailPage(
           item: item,
+          heroTag: heroTag,
+          accentColor: widget.accentColor,
           getEntry: widget.getEntry,
           onUpsertEntry: widget.onUpsertEntry,
           onRemoveEntry: widget.onRemoveEntry,
@@ -780,9 +1122,9 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Row(
+        title: Row(
           children: [
-            Text(
+            const Text(
               'MI',
               style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1),
             ),
@@ -791,7 +1133,7 @@ class _HomePageState extends State<HomePage> {
               style: TextStyle(
                 fontWeight: FontWeight.w900,
                 letterSpacing: 1,
-                color: kAccentColor,
+                color: widget.accentColor,
               ),
             ),
           ],
@@ -846,6 +1188,7 @@ class _HomePageState extends State<HomePage> {
                                       setState(() => _bannerIndex = i),
                                   itemBuilder: (context, index) {
                                     final item = _featured[index];
+                                    final heroTag = 'banner_${item.id}';
                                     final img = item.bannerUrl.isNotEmpty
                                         ? item.bannerUrl
                                         : item.imageUrl;
@@ -853,23 +1196,29 @@ class _HomePageState extends State<HomePage> {
                                       padding: const EdgeInsets.symmetric(
                                           horizontal: 6),
                                       child: GestureDetector(
-                                        onTap: () => _openDetail(item),
+                                        onTap: () => _openDetail(item, heroTag),
                                         child: ClipRRect(
                                           borderRadius:
                                               BorderRadius.circular(18),
                                           child: Stack(
                                             fit: StackFit.expand,
                                             children: [
-                                              if (img.isNotEmpty)
-                                                Image.network(
-                                                  img,
-                                                  fit: BoxFit.cover,
-                                                  errorBuilder: (_, __, ___) =>
-                                                      Container(
-                                                          color: kSurfaceColor),
-                                                )
-                                              else
-                                                Container(color: kSurfaceColor),
+                                              Hero(
+                                                tag: heroTag,
+                                                child: img.isNotEmpty
+                                                    ? Image.network(
+                                                        img,
+                                                        fit: BoxFit.cover,
+                                                        errorBuilder:
+                                                            (_, __, ___) =>
+                                                                Container(
+                                                          color: kSurfaceColor,
+                                                        ),
+                                                      )
+                                                    : Container(
+                                                        color: kSurfaceColor,
+                                                      ),
+                                              ),
                                               const DecoratedBox(
                                                 decoration: BoxDecoration(
                                                   gradient: LinearGradient(
@@ -911,7 +1260,8 @@ class _HomePageState extends State<HomePage> {
                                                         vertical: 4,
                                                       ),
                                                       decoration: BoxDecoration(
-                                                        color: kAccentColor,
+                                                        color:
+                                                            widget.accentColor,
                                                         borderRadius:
                                                             BorderRadius
                                                                 .circular(10),
@@ -924,6 +1274,7 @@ class _HomePageState extends State<HomePage> {
                                                           fontSize: 11,
                                                           fontWeight:
                                                               FontWeight.bold,
+                                                          color: Colors.white,
                                                         ),
                                                       ),
                                                     ),
@@ -951,7 +1302,7 @@ class _HomePageState extends State<HomePage> {
                                     height: 6,
                                     decoration: BoxDecoration(
                                       color: i == _bannerIndex
-                                          ? kAccentColor
+                                          ? widget.accentColor
                                           : Colors.white24,
                                       borderRadius: BorderRadius.circular(4),
                                     ),
@@ -979,10 +1330,13 @@ class _HomePageState extends State<HomePage> {
                           delegate: SliverChildBuilderDelegate(
                             (context, index) {
                               final item = _airing[index];
+                              final heroTag = 'home_${item.id}_$index';
                               return _AnimeCard(
                                 item: item,
+                                heroTag: heroTag,
+                                accentColor: widget.accentColor,
                                 entry: widget.getEntry(item.id),
-                                onTap: () => _openDetail(item),
+                                onTap: () => _openDetail(item, heroTag),
                               );
                             },
                             childCount: _airing.length,
@@ -998,7 +1352,7 @@ class _HomePageState extends State<HomePage> {
                       ),
                       SliverToBoxAdapter(
                         child: Padding(
-                          padding: const EdgeInsets.only(top: 18, bottom: 100),
+                          padding: const EdgeInsets.only(top: 18, bottom: 108),
                           child: _isLoadingMore
                               ? const Center(child: CircularProgressIndicator())
                               : const SizedBox.shrink(),
@@ -1025,6 +1379,7 @@ class _SortOption {
 
 class ExplorePage extends StatefulWidget {
   final int gridColumns;
+  final Color accentColor;
   final SavedAnimeEntry? Function(int id) getEntry;
   final Future<void> Function(SavedAnimeEntry entry) onUpsertEntry;
   final Future<void> Function(int id) onRemoveEntry;
@@ -1032,6 +1387,7 @@ class ExplorePage extends StatefulWidget {
   const ExplorePage({
     super.key,
     required this.gridColumns,
+    required this.accentColor,
     required this.getEntry,
     required this.onUpsertEntry,
     required this.onRemoveEntry,
@@ -1109,7 +1465,6 @@ class _ExplorePageState extends State<ExplorePage> {
       _errorMessage = null;
       _page = 1;
     });
-
     try {
       final query = _searchController.text.trim();
       final result = await AniListService.fetchAnime(
@@ -1161,11 +1516,13 @@ class _ExplorePageState extends State<ExplorePage> {
     }
   }
 
-  void _openDetail(AnimeItem item) {
+  void _openDetail(AnimeItem item, String heroTag) {
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => AnimeDetailPage(
           item: item,
+          heroTag: heroTag,
+          accentColor: widget.accentColor,
           getEntry: widget.getEntry,
           onUpsertEntry: widget.onUpsertEntry,
           onRemoveEntry: widget.onRemoveEntry,
@@ -1201,7 +1558,9 @@ class _ExplorePageState extends State<ExplorePage> {
                           ? Icons.radio_button_checked
                           : Icons.radio_button_off,
                       size: 18,
-                      color: i == _sortIndex ? kAccentColor : Colors.white54,
+                      color: i == _sortIndex
+                          ? widget.accentColor
+                          : Colors.white54,
                     ),
                     const SizedBox(width: 8),
                     Text(_sorts[i].label),
@@ -1295,7 +1654,7 @@ class _ExplorePageState extends State<ExplorePage> {
                             child: GridView.builder(
                               controller: _scrollController,
                               padding:
-                                  const EdgeInsets.fromLTRB(14, 4, 14, 100),
+                                  const EdgeInsets.fromLTRB(14, 4, 14, 108),
                               gridDelegate:
                                   SliverGridDelegateWithFixedCrossAxisCount(
                                 crossAxisCount: widget.gridColumns,
@@ -1313,10 +1672,13 @@ class _ExplorePageState extends State<ExplorePage> {
                                   );
                                 }
                                 final item = _items[index];
+                                final heroTag = 'explore_${item.id}_$index';
                                 return _AnimeCard(
                                   item: item,
+                                  heroTag: heroTag,
+                                  accentColor: widget.accentColor,
                                   entry: widget.getEntry(item.id),
-                                  onTap: () => _openDetail(item),
+                                  onTap: () => _openDetail(item, heroTag),
                                 );
                               },
                             ),
@@ -1331,6 +1693,7 @@ class _ExplorePageState extends State<ExplorePage> {
 class MyListPage extends StatelessWidget {
   final List<SavedAnimeEntry> library;
   final int gridColumns;
+  final Color accentColor;
   final SavedAnimeEntry? Function(int id) getEntry;
   final Future<void> Function(SavedAnimeEntry entry) onUpsertEntry;
   final Future<void> Function(int id) onRemoveEntry;
@@ -1339,12 +1702,17 @@ class MyListPage extends StatelessWidget {
     super.key,
     required this.library,
     required this.gridColumns,
+    required this.accentColor,
     required this.getEntry,
     required this.onUpsertEntry,
     required this.onRemoveEntry,
   });
 
-  Widget _buildListGrid(BuildContext context, List<SavedAnimeEntry> entries) {
+  Widget _buildListGrid(
+    BuildContext context,
+    List<SavedAnimeEntry> entries,
+    String prefix,
+  ) {
     if (entries.isEmpty) {
       return const Center(
         child: Padding(
@@ -1359,7 +1727,7 @@ class MyListPage extends StatelessWidget {
     }
 
     return GridView.builder(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 100),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 108),
       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: gridColumns,
         childAspectRatio: 0.66,
@@ -1369,8 +1737,11 @@ class MyListPage extends StatelessWidget {
       itemCount: entries.length,
       itemBuilder: (context, index) {
         final entry = entries[index];
+        final heroTag = 'list_${prefix}_${entry.item.id}_$index';
         return _AnimeCard(
           item: entry.item,
+          heroTag: heroTag,
+          accentColor: accentColor,
           entry: entry,
           showEpisodeBadge: true,
           onTap: () {
@@ -1378,6 +1749,8 @@ class MyListPage extends StatelessWidget {
               MaterialPageRoute(
                 builder: (_) => AnimeDetailPage(
                   item: entry.item,
+                  heroTag: heroTag,
+                  accentColor: accentColor,
                   getEntry: getEntry,
                   onUpsertEntry: onUpsertEntry,
                   onRemoveEntry: onRemoveEntry,
@@ -1407,8 +1780,8 @@ class MyListPage extends StatelessWidget {
             style: TextStyle(fontWeight: FontWeight.bold),
           ),
           bottom: TabBar(
-            indicatorColor: kAccentColor,
-            labelColor: kAccentColor,
+            indicatorColor: accentColor,
+            labelColor: accentColor,
             unselectedLabelColor: Colors.white60,
             tabs: [
               Tab(text: 'Viendo (${watching.length})'),
@@ -1419,9 +1792,9 @@ class MyListPage extends StatelessWidget {
         ),
         body: TabBarView(
           children: [
-            _buildListGrid(context, watching),
-            _buildListGrid(context, plan),
-            _buildListGrid(context, completed),
+            _buildListGrid(context, watching, 'w'),
+            _buildListGrid(context, plan, 'p'),
+            _buildListGrid(context, completed, 'c'),
           ],
         ),
       ),
@@ -1432,6 +1805,9 @@ class MyListPage extends StatelessWidget {
 class SettingsPage extends StatelessWidget {
   final List<SavedAnimeEntry> library;
   final int gridColumns;
+  final int accentIndex;
+  final Color accentColor;
+  final Future<void> Function(int index) onAccentChanged;
   final Future<void> Function(int cols) onGridColumnsChanged;
   final Future<void> Function() onClearLibrary;
 
@@ -1439,6 +1815,9 @@ class SettingsPage extends StatelessWidget {
     super.key,
     required this.library,
     required this.gridColumns,
+    required this.accentIndex,
+    required this.accentColor,
+    required this.onAccentChanged,
     required this.onGridColumnsChanged,
     required this.onClearLibrary,
   });
@@ -1459,7 +1838,7 @@ class SettingsPage extends StatelessWidget {
         ),
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
         children: [
           Container(
             padding: const EdgeInsets.all(16),
@@ -1498,6 +1877,81 @@ class SettingsPage extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
+                  'Tema de acento',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: List.generate(kAccentOptions.length, (i) {
+                    final opt = kAccentOptions[i];
+                    final selected = i == accentIndex;
+                    return GestureDetector(
+                      onTap: () => onAccentChanged(i),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          AnimatedContainer(
+                            duration: const Duration(milliseconds: 220),
+                            width: 44,
+                            height: 44,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: opt.color,
+                              border: Border.all(
+                                color: selected
+                                    ? Colors.white
+                                    : Colors.transparent,
+                                width: 2.5,
+                              ),
+                              boxShadow: selected
+                                  ? [
+                                      BoxShadow(
+                                        color: opt.color.withAlpha(150),
+                                        blurRadius: 12,
+                                        spreadRadius: 1,
+                                      ),
+                                    ]
+                                  : null,
+                            ),
+                            child: selected
+                                ? const Icon(
+                                    Icons.check,
+                                    color: Colors.white,
+                                    size: 22,
+                                  )
+                                : null,
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            opt.name,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: selected
+                                  ? FontWeight.bold
+                                  : FontWeight.normal,
+                              color: selected ? opt.color : Colors.white70,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: kSurfaceColor,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
                   'Columnas del catálogo',
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                 ),
@@ -1519,7 +1973,7 @@ class SettingsPage extends StatelessWidget {
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(16),
             ),
-            leading: const Icon(Icons.delete_outline, color: kAccentColor),
+            leading: Icon(Icons.delete_outline, color: accentColor),
             title: const Text('Limpiar Mi Lista'),
             subtitle: const Text('Elimina todos los animes guardados'),
             onTap: library.isEmpty
@@ -1552,7 +2006,7 @@ class SettingsPage extends StatelessWidget {
           const SizedBox(height: 20),
           const Center(
             child: Text(
-              'Mi Anime v2.0.0\nDatos obtenidos de AniList GraphQL',
+              'Mi Anime v3.0.0\nDatos obtenidos de AniList GraphQL',
               textAlign: TextAlign.center,
               style: TextStyle(color: Colors.white54, fontSize: 12),
             ),
@@ -1567,10 +2021,10 @@ class SettingsPage extends StatelessWidget {
       children: [
         Text(
           value.toString(),
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 20,
             fontWeight: FontWeight.bold,
-            color: kAccentColor,
+            color: accentColor,
           ),
         ),
         const SizedBox(height: 2),
@@ -1582,12 +2036,16 @@ class SettingsPage extends StatelessWidget {
 
 class _AnimeCard extends StatelessWidget {
   final AnimeItem item;
+  final String heroTag;
+  final Color accentColor;
   final SavedAnimeEntry? entry;
   final bool showEpisodeBadge;
   final VoidCallback onTap;
 
   const _AnimeCard({
     required this.item,
+    required this.heroTag,
+    required this.accentColor,
     required this.entry,
     this.showEpisodeBadge = false,
     required this.onTap,
@@ -1608,22 +2066,24 @@ class _AnimeCard extends StatelessWidget {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              if (item.imageUrl.isNotEmpty)
-                Image.network(
-                  item.imageUrl,
-                  fit: BoxFit.cover,
-                  loadingBuilder: (context, child, progress) {
-                    if (progress == null) return child;
-                    return const Center(
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    );
-                  },
-                  errorBuilder: (_, __, ___) => const Center(
-                    child: Icon(Icons.broken_image_outlined, size: 32),
-                  ),
-                )
-              else
-                const Center(child: Icon(Icons.movie_outlined, size: 32)),
+              Hero(
+                tag: heroTag,
+                child: item.imageUrl.isNotEmpty
+                    ? Image.network(
+                        item.imageUrl,
+                        fit: BoxFit.cover,
+                        loadingBuilder: (context, child, progress) {
+                          if (progress == null) return child;
+                          return const Center(
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          );
+                        },
+                        errorBuilder: (_, __, ___) => const Center(
+                          child: Icon(Icons.broken_image_outlined, size: 32),
+                        ),
+                      )
+                    : const Center(child: Icon(Icons.movie_outlined, size: 32)),
+              ),
               const DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
@@ -1672,7 +2132,7 @@ class _AnimeCard extends StatelessWidget {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
                     decoration: BoxDecoration(
-                      color: kAccentColor,
+                      color: accentColor,
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: showEpisodeBadge
@@ -1713,6 +2173,8 @@ class _AnimeCard extends StatelessWidget {
 
 class AnimeDetailPage extends StatefulWidget {
   final AnimeItem item;
+  final String heroTag;
+  final Color accentColor;
   final SavedAnimeEntry? Function(int id) getEntry;
   final Future<void> Function(SavedAnimeEntry entry) onUpsertEntry;
   final Future<void> Function(int id) onRemoveEntry;
@@ -1720,6 +2182,8 @@ class AnimeDetailPage extends StatefulWidget {
   const AnimeDetailPage({
     super.key,
     required this.item,
+    required this.heroTag,
+    required this.accentColor,
     required this.getEntry,
     required this.onUpsertEntry,
     required this.onRemoveEntry,
@@ -1730,6 +2194,77 @@ class AnimeDetailPage extends StatefulWidget {
 }
 
 class _AnimeDetailPageState extends State<AnimeDetailPage> {
+  String? _translatedSynopsis;
+  bool _showTranslated = false;
+  bool _isTranslating = false;
+  String? _translationError;
+
+  List<AnimeItem> _related = [];
+  List<AnimeItem> _recommendations = [];
+  bool _loadingExtras = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadExtras();
+    _checkCachedTranslation();
+  }
+
+  Future<void> _checkCachedTranslation() async {
+    final cached = await TranslationService.getCached(widget.item.id);
+    if (cached != null && cached.isNotEmpty && mounted) {
+      setState(() {
+        _translatedSynopsis = cached;
+      });
+    }
+  }
+
+  Future<void> _loadExtras() async {
+    try {
+      final result = await AniListService.fetchExtras(widget.item.id);
+      if (mounted) {
+        setState(() {
+          _related = result.related;
+          _recommendations = result.recommendations;
+          _loadingExtras = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingExtras = false);
+    }
+  }
+
+  Future<void> _toggleTranslate() async {
+    if (_translatedSynopsis != null) {
+      setState(() => _showTranslated = !_showTranslated);
+      return;
+    }
+    setState(() {
+      _isTranslating = true;
+      _translationError = null;
+    });
+    try {
+      final tx = await TranslationService.translateToSpanish(
+        widget.item.id,
+        widget.item.synopsis,
+      );
+      if (mounted) {
+        setState(() {
+          _translatedSynopsis = tx;
+          _showTranslated = true;
+          _isTranslating = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _isTranslating = false;
+          _translationError = 'No se pudo traducir ahora. Inténtalo de nuevo.';
+        });
+      }
+    }
+  }
+
   Future<void> _openTrailer() async {
     final rawUrl = widget.item.trailerUrl;
     if (rawUrl == null || rawUrl.isEmpty) return;
@@ -1780,18 +2315,76 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
     if (mounted) setState(() {});
   }
 
+  Widget _buildMiniRow(String title, List<AnimeItem> list, String prefix) {
+    if (list.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 22),
+        Text(
+          title,
+          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          height: 178,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: list.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 10),
+            itemBuilder: (context, index) {
+              final other = list[index];
+              final tag = '${prefix}_${widget.item.id}_${other.id}_$index';
+              return SizedBox(
+                width: 112,
+                child: _AnimeCard(
+                  item: other,
+                  heroTag: tag,
+                  accentColor: widget.accentColor,
+                  entry: widget.getEntry(other.id),
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => AnimeDetailPage(
+                          item: other,
+                          heroTag: tag,
+                          accentColor: widget.accentColor,
+                          getEntry: widget.getEntry,
+                          onUpsertEntry: widget.onUpsertEntry,
+                          onRemoveEntry: widget.onRemoveEntry,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
     final entry = widget.getEntry(item.id);
     final headerImg =
         item.bannerUrl.isNotEmpty ? item.bannerUrl : item.imageUrl;
+    final synopsisText =
+        (_showTranslated && _translatedSynopsis != null)
+            ? _translatedSynopsis!
+            : item.synopsis;
+    final maxEps = item.episodes;
+    final watched = entry?.watchedEpisodes ?? 0;
+    final double progressVal =
+        (maxEps != null && maxEps > 0) ? (watched / maxEps).clamp(0.0, 1.0) : 0.0;
 
     return Scaffold(
       body: CustomScrollView(
         slivers: [
           SliverAppBar(
-            expandedHeight: 210,
+            expandedHeight: 215,
             pinned: true,
             flexibleSpace: FlexibleSpaceBar(
               background: Stack(
@@ -1813,7 +2406,7 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                         end: Alignment.bottomCenter,
                         stops: [0.25, 1.0],
                         colors: [
-                          Color.fromARGB(100, 0, 0, 0),
+                          Color.fromARGB(105, 0, 0, 0),
                           kBgColor,
                         ],
                       ),
@@ -1825,7 +2418,7 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
           ),
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 36),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 40),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1837,9 +2430,12 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                         child: SizedBox(
                           width: 112,
                           height: 162,
-                          child: item.imageUrl.isNotEmpty
-                              ? Image.network(item.imageUrl, fit: BoxFit.cover)
-                              : Container(color: kSurfaceColor),
+                          child: Hero(
+                            tag: widget.heroTag,
+                            child: item.imageUrl.isNotEmpty
+                                ? Image.network(item.imageUrl, fit: BoxFit.cover)
+                                : Container(color: kSurfaceColor),
+                          ),
                         ),
                       ),
                       const SizedBox(width: 14),
@@ -1869,6 +2465,27 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                               'Episodios: ${item.episodes ?? 'En curso / N/A'}',
                               style: const TextStyle(color: Colors.white70),
                             ),
+                            if (item.nextAiring != null) ...[
+                              const SizedBox(height: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: widget.accentColor,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Text(
+                                  item.nextAiring!.formatCountdown(),
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),
@@ -1903,42 +2520,58 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                   ),
                   const SizedBox(height: 16),
                   Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 10),
+                    padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
                       color: kSurfaceColor,
                       borderRadius: BorderRadius.circular(14),
                     ),
-                    child: Row(
+                    child: Column(
                       children: [
-                        const Expanded(
-                          child: Text(
-                            'Episodios vistos',
-                            style: TextStyle(fontWeight: FontWeight.w600),
-                          ),
+                        Row(
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                'Episodios vistos',
+                                style: TextStyle(fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            IconButton.filledTonal(
+                              onPressed: () => _changeEpisode(-1),
+                              icon: const Icon(Icons.remove),
+                            ),
+                            Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 12),
+                              child: Text(
+                                '$watched / ${maxEps ?? '?'}',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 15,
+                                ),
+                              ),
+                            ),
+                            IconButton.filled(
+                              onPressed: () => _changeEpisode(1),
+                              icon: const Icon(Icons.add),
+                            ),
+                          ],
                         ),
-                        IconButton.filledTonal(
-                          onPressed: () => _changeEpisode(-1),
-                          icon: const Icon(Icons.remove),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          child: Text(
-                            '${entry?.watchedEpisodes ?? 0} / ${item.episodes ?? '?'}',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 15,
+                        if (maxEps != null && maxEps > 0) ...[
+                          const SizedBox(height: 8),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(6),
+                            child: LinearProgressIndicator(
+                              value: progressVal,
+                              minHeight: 6,
+                              backgroundColor: Colors.white12,
+                              color: widget.accentColor,
                             ),
                           ),
-                        ),
-                        IconButton.filled(
-                          onPressed: () => _changeEpisode(1),
-                          icon: const Icon(Icons.add),
-                        ),
+                        ],
                       ],
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
                   if (item.genres.isNotEmpty) ...[
                     Wrap(
                       spacing: 8,
@@ -1950,7 +2583,7 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                               ))
                           .toList(),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 14),
                   ],
                   if (item.trailerUrl != null &&
                       item.trailerUrl!.isNotEmpty) ...[
@@ -1962,21 +2595,64 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                         label: const Text('Ver tráiler oficial'),
                       ),
                     ),
-                    const SizedBox(height: 18),
+                    const SizedBox(height: 12),
                   ],
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: _isTranslating ? null : _toggleTranslate,
+                      icon: _isTranslating
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.translate),
+                      label: Text(
+                        _isTranslating
+                            ? 'Traduciendo...'
+                            : (_showTranslated
+                                ? 'Ver sinopsis original'
+                                : 'Traducir sinopsis'),
+                      ),
+                    ),
+                  ),
+                  if (_translationError != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      _translationError!,
+                      style: TextStyle(color: widget.accentColor, fontSize: 12),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
                   const Text(
                     'Sinopsis',
                     style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    item.synopsis,
+                    synopsisText,
                     style: const TextStyle(
                       fontSize: 14,
                       height: 1.5,
                       color: Colors.white70,
                     ),
                   ),
+                  if (_loadingExtras)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 24),
+                      child: Center(
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    )
+                  else ...[
+                    _buildMiniRow('Relacionados', _related, 'rel'),
+                    _buildMiniRow(
+                      'Te puede gustar',
+                      _recommendations,
+                      'rec',
+                    ),
+                  ],
                 ],
               ),
             ),
